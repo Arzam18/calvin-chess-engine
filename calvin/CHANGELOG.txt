@@ -1,0 +1,11 @@
+Calvin native C++ port — initial conversion
+
+- Preserved original Java project files separately; no Java source was modified.
+- Added a flat calvin/ native-port directory.
+- Added the C++17 engine, UCI driver, standard-chess board/move generation, search, TT, perft, and draw rules.
+- Implemented the Calvin NNUE network loader and inference for the supplied 8-bucket 768x1024 SCReLU model.
+- Added NEON accumulator-update and NNUE output kernels for AArch64.
+- Embedded the original NNUE file in the native Android executable.
+- Added CMake, NDK r27c/API 24 build script, and manual GitHub Actions workflow.
+
+Not claimed as complete: exact full-search parity, multithreading/Lazy SMP, Chess960/DFRC, complete search-history/correction features, or engine-strength parity. Those require further porting and testing.

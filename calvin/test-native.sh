@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN="${1:-$ROOT/build/calvin}"
+if [[ ! -x "$BIN" ]]; then echo "ERROR: engine binary not found: $BIN" >&2; exit 2; fi
+run_check() {
+  local description="$1" expected="$2" input="$3"
+  local output actual
+  output="$(printf '%s\n' "$input" | "$BIN")"
+  actual="$(printf '%s\n' "$output" | sed -n 's/.*nodes \([0-9][0-9]*\).*/\1/p' | tail -1)"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "FAIL: $description (expected $expected, got ${actual:-no result})" >&2
+    printf '%s\n' "$output" >&2
+    exit 1
+  fi
+  echo "PASS: $description = $actual"
+}
+run_check "startpos perft depth 4" 197281 $'position startpos\nperft 4\nquit'
+run_check "Kiwipete perft depth 3" 97862 $'position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\nperft 3\nquit'
+run_check "endgame/EP perft depth 4" 43238 $'position fen 8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1\nperft 4\nquit'
+run_check "promotion/castling perft depth 3" 9467 $'position fen r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1\nperft 3\nquit'
+run_check "promotion/perft suite position 5 depth 3" 62379 $'position fen rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8\nperft 3\nquit'
+run_check "middlegame/perft suite position 6 depth 3" 89890 $'position fen r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10\nperft 3\nquit'
+if ! printf 'verifyaccum\nquit\n' | "$BIN" | grep -q 'NNUE accumulator verification PASS'; then
+  echo "FAIL: incremental NNUE accumulator updates" >&2; exit 1
+fi
+echo "PASS: incremental NNUE accumulator updates vs full refresh"
+# Exact Java-vs-native network parity cases recorded from this source snapshot.
+for spec in \
+  'startpos|29' \
+  'r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1|-103' \
+  '8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1|42' \
+  'r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1|70' \
+  'rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8|-18' \
+  '8/2p5/3p4/1P1Pp2k/8/4K3/8/8 w - e6 0 1|-164'; do
+  fen="${spec%%|*}"; expected="${spec##*|}"
+  if [[ "$fen" == "startpos" ]]; then command_text=$'position startpos\neval\nquit'; else command_text="position fen $fen"$'\n''eval'$'\n''quit'; fi
+  output="$(printf '%s\n' "$command_text" | "$BIN")"
+  actual="$(printf '%s\n' "$output" | sed -n 's/.*NNUE eval \(-*[0-9][0-9]*\) cp.*/\1/p' | tail -1)"
+  [[ "$actual" == "$expected" ]] || { echo "FAIL: NNUE parity for $fen expected $expected got ${actual:-none}" >&2; exit 1; }
+  echo "PASS: NNUE output parity $expected cp"
+done
