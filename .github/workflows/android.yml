@@ -1,0 +1,50 @@
+name: Build Calvin Android ARM64 NEON
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Android NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools ndk;27.2.12479018'
+
+      - name: Build Calvin native ARM64 NEON
+        working-directory: calvin
+        env:
+          API: '24'
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
+          bash build-android.sh
+
+      - name: Verify target instructions and runtime dependencies
+        working-directory: calvin
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
+          export PATH="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin:${PATH}"
+          BIN=out-android/calvin
+          llvm-readelf -h "$BIN" | grep -q 'AArch64'
+          llvm-readelf -l "$BIN" | grep -q '0x4000'
+          llvm-readelf -d "$BIN" | tee /tmp/calvin-dynamic.txt
+          ! grep -q 'libc++_shared.so' /tmp/calvin-dynamic.txt
+          llvm-objdump -d "$BIN" > /tmp/calvin-disassembly.txt
+          grep -Eq '\b(add|sub|smlal|smull|sqdmulh|sadalp)\b.*v[0-9]+' /tmp/calvin-disassembly.txt
+          file "$BIN"
+          sha256sum "$BIN"
+
+      - name: Upload engine-only artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Calvin-Android-ARM64-NEON-API24
+          path: calvin/out-android/calvin
+          if-no-files-found: error
