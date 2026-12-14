@@ -1,8 +1,8 @@
-# Calvin 6.2.0-SNAPSHOT — Native Port Audit (Stage 3)
+# Calvin 6.2.0-SNAPSHOT — Native Port Audit (Stage 5)
 
 **Audit date:** 14 December 2026  
 **Reference archive:** `calvin-chess-engine-main (1).zip`  
-**Native source layout:** flat `calvin/` directory; original Java project retained at its original paths.
+**Native source layout:** flat `calvin/` directory; original Java project retained unchanged.
 
 ## 1. Reference-source inventory
 
@@ -14,90 +14,103 @@
 | Native implementation | One flat C++17 translation unit (`calvin.cpp`) plus build, test and documentation files |
 | Official NNUE in uploaded archive | **Absent** |
 
-The original Java files are preserved byte-for-byte in this package. The native implementation is an independent C++ implementation based on the Java source; matching file counts would not demonstrate algorithmic parity.
+The original Java files are preserved byte-for-byte in the source package. Native file count is not evidence of algorithmic parity.
 
-## 2. Stage 3 native functionality added or expanded
+## 2. Stage 4 additions and corrections
 
 ### Board, variants and evaluation lifecycle
 
 - Standard-chess make/unmake, legal move generation, perft, FEN, Zobrist keys and draw checks remain present.
-- Added Chess960 rook-origin castling rights and Shredder-FEN file-letter castling rights.
-- Added `UCI_Chess960` behavior for Chess960 castling move encoding and FEN output. The engine accepts GUI-supplied FRC/DFRC positions through FEN; it does not generate random starting positions itself (the Java source likewise relies on the GUI-provided position).
-- Castling make/unmake handles stationary king, stationary rook and king/rook overlap cases.
-- Incremental NNUE accumulator deltas now use the actual Chess960 king and rook origin/destination squares.
-- Added `verify960` and extended `verifyaccum` self-checks.
+- Chess960/Shredder-FEN rook-origin castling rights and `UCI_Chess960` move/FEN behavior remain present.
+- Castling make/unmake handles stationary king, stationary rook and king/rook overlap cases; incremental NNUE accumulator updates use the actual castling origin/destination squares.
+- Invalid `position fen` input is now parsed into a temporary board; a rejected FEN does not overwrite the current position.
+- `verifyaccum` and `verify960` exercise accumulator-update mechanics and Chess960 board-state behavior.
 
-### Search
+### Transposition table
 
-- Searcher objects and their history state persist across `go` commands; `ucinewgame` clears them.
-- Added quiet, capture and continuation-history structures, killer updates and pawn/non-pawn/counter correction-history tables.
-- Expanded the alpha-beta/PVS search with TT-PV/bound handling, IIR, aspiration-window retry, pruning and reduction/extension logic, fail-high tracking and history updates.
-- Changed move selection to incremental selection-sort rather than sorting the entire move list eagerly; it preserves the staged-priority bands used by Calvin (TT, good noisy, killers, good quiet, bad noisy, bad quiet).
-- Matched the quiet-check/quiet-killer classification more closely, including quiet checking killers in the killer stage.
-- Implemented the `skipQuiets(true)` effect: after quiet futility, history, or late-move pruning triggers, remaining quiet moves are skipped and do not increment the move count.
-- Added Lazy-SMP-style parallel workers: each worker has its own board and search state, with a synchronized shared transposition table and shared stop signal.
-- Corrected in-check extension direction and made the depth limit match the Java engine's reported completed-iteration semantics.
-- Added `Ponder`, `go ponder`, `ponderhit`, and optional ponder-move output using the child-position TT entry.
-- Corrected TT-move classification to match Java `MoveType.TT_MOVE` (not a normal quiet/good-noisy move, with zero history score).
-- Corrected soft-time stability accounting: the fallback root move is not counted as previous-best evidence during the first completed iteration, matching Java `ThreadData` behavior.
+- Replaced the previous direct-mapped TT with four-entry buckets.
+- `TTEntry` is exactly 16 bytes and stores two 64-bit words using Calvin Java's layout: 32-bit Zobrist key fragment, 16-bit age, 16-bit static evaluation; and 32-bit score, 16-bit move, 4-bit flag, PV nibble and 8-bit depth.
+- Matched Java's folded-key index and four-entry alignment, low-32-bit key match, probe age refresh, exact/empty/same-key/age/depth replacement priorities, hashfull sampling, and mate-score normalization on store/retrieval.
+- A direct TT smoke test verified the 16-byte size, positive and negative mate-score round trips, probe/store and clear behavior. This is not a complete Java TT differential test under concurrent load.
 
-## 3. Remaining parity gaps — do not mark the port complete
+### Search and tuning
 
-The Stage 3 implementation is substantially closer, but it is **not yet a fully feature-for-feature or algorithm-for-algorithm port**.
-
-### Search and move ordering
-
-- The Java `StandardMovePicker` and `QuiescentMovePicker` use explicit lazy stages (TT move, generated noisy moves, good noisy, killers, quiets, bad noisy and bad quiet). The C++ implementation now uses incremental selection and closer stage-priority/classification behavior, but still generates the full legal-move list before selecting the next move. It does not yet translate Java’s lazy `MoveGenerator` filters and staged arrays directly.
-- The C++ search contains native versions of many pruning, reduction, extension and history mechanisms, but it has not been verified branch-by-branch against all 1,052 lines of Java `Searcher.java` or all associated configuration-dependent behavior.
-- Exact SEE threshold/ordering parity, all search-stack bookkeeping, fail-high/fail-low behavior, aspiration widening and helper-thread scheduling still require differential verification.
-- `EngineConfig.java` declares 129 tunables. The native engine currently hard-codes the implemented defaults and does **not** expose or apply the full 129-option UCI tuning surface.
-- Lazy SMP shares a synchronized TT and stops helpers when the main worker completes, but its scheduling and result aggregation are not proven identical to Java `ParallelSearcher`.
+- Retains the Stage 3 native PVS search, histories, correction-history tables, pruning/reduction/extension logic, persistent searcher state, and Lazy-SMP-style workers.
+- The native option registry now contains all 129 Java `EngineConfig` tunables with their Java defaults/min/max/step metadata. `uci` emits all 129 UCI spin options; `setoption` validates and updates them; `params` emits sorted SPSA rows.
+- Tunable values are connected to native search/evaluation/time-management call sites, including SEE piece values, SEE thresholds, move-ordering history values, LMR, pruning, extensions, aspiration windows, correction weights, and clock allocation.
+- The native move picker still generates the complete legal-move list before selecting the next move. It uses incremental selection and staged-priority classification, but does not yet port Java's lazy `MoveGenerator` filters, separate stage arrays and exact next-stage iteration semantics.
+- Searcher branches and stack bookkeeping have not been proven line-by-line identical to all Java `Searcher.java` paths. Helper-thread scheduling and result aggregation also differ in implementation and remain unverified against Java `ParallelSearcher`.
 
 ### UCI and support utilities
 
-- Core UCI handshake, position/go/stop, Hash, Threads, Ponder and UCI_Chess960 are implemented.
-- The `Pretty` console presentation, Java `bench` command and full `scoredata`/training-data commands are not ported.
-- Java SAN/PGN notation, training debugger/scorer, and other standalone utility classes do not all have native C++ equivalents. These are still open port-coverage decisions.
+- Added `threats`, `params`, `hashfull`, `fen`, `display`/`d`, `pretty` toggle, `bench`, and `go perft` root-divide output.
+- Ported the exact 50-position FEN list and depth target from Java `Bench`; startup `bench` runs three times and reports the third pass, matching the Java JIT warm-up policy.
+- Added portable `data-debugger <input> <output>` filtering for the Java data-debugger score/result exclusions. Unlike the Java hard-coded paths, the C++ CLI accepts explicit paths and flushes the final partial batch.
+- The Java scorer waits up to 15 seconds on each partition future; the native worker implementation currently joins worker threads without that timeout, so error/timeout behavior is not yet identical. The Java scorer also ignores a final partial batch; native code preserves that behavior.
+- The `Pretty` option/toggle is present, but the full Java ANSI console banner and formatted search-info rendering are **not yet ported**.
+- Java SAN/PGN notation and the remaining standalone utility facilities are not all represented in C++.
+
+### Stage 5 — training-data scorer
+
+- Added `scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]`.
+- Uses 20 worker searchers, a 64 MB four-way TT per worker, 10,000-row batches, Java default configuration values, soft/hard node limits, a 30-second search cap, and the source filters for original score/result, side-to-move check, missing best move, capture, mate and final score.
+- Preserves the Java scorer's full-batch-only processing and resume offset behavior. The Java 15-second future timeout is not yet mirrored; native worker threads are joined without that timeout. The 20 hash tables require about 1.28 GB before other process memory, so this is a desktop/offline utility rather than an A16-friendly command.
+- Smoke test: one valid start-position row plus 9,999 prefiltered rows produced one output row and 9,999 exclusions.
+
+## 3. Remaining parity gaps — do not mark the port complete
+
+### Search and move ordering
+
+- Port Java's lazy staged move generation directly: TT move, generated noisy moves, good noisy, killers, generated quiets, good quiet, bad noisy, bad quiet, and the quiescent-specific stages. Current incremental selection is a closer approximation, not an equivalent lazy generator.
+- Differentially audit every branch of Java `Searcher.java` against native `search()`/`qsearch()`, including null-move verification state, TT bounds/depth/PV use, singular extensions, LMR re-searches, history updates, fail-high/fail-low handling, node accounting and all search-stack entries.
+- Verify the 129 tunables' resulting behavior with paired parameter perturbations and matched searches. The options and formula references are present, but this is not proof that every branch computes identical results to Java.
+- Compare Lazy SMP worker lifecycle, stop propagation, root move/node aggregation and result selection against Java `ParallelSearcher`.
+
+### UCI and support utilities
+
+- Differentially validate `scoredata` against Java, including its 15-second future timeout, failure propagation, progress formatting, resume behavior and exact search-score output.
+- Implement the full Java Pretty terminal output, not just its option/toggle.
+- Port or explicitly account for the Java SAN/PGN and other standalone utilities.
 
 ### Network, platform and strength validation
 
-- The uploaded archive contains no official `calvin1024_8b.nnue` network. The build system rejects a missing or hash-mismatched network. No synthetic/zero network is included in the deliverables.
-- Real Java-vs-C++ NNUE output parity and real-network incremental-evaluation parity cannot be rerun from this archive.
-- Android NDK r27c/API 24 compilation, AArch64 ELF/disassembly verification, Android runtime/DroidFish testing and Samsung Galaxy A16 performance testing have not been performed in this environment.
+- The uploaded archive does not contain official `calvin1024_8b.nnue`. The build rejects a missing or hash-mismatched network; no synthetic network is included in deliverables.
+- Real Java-vs-C++ NNUE output parity and real-network incremental-evaluation parity cannot be rerun without the official network.
+- Android NDK r27c/API 24 compilation, AArch64 ELF/disassembly checks, Android runtime/DroidFish testing and Samsung Galaxy A16 performance testing have not been performed.
 - No playing-strength equivalence is claimed.
 
-## 4. Depth investigation — evidence and limits
+## 4. Stage 3 depth comparison — historical only
 
-The original source ZIP has no official `calvin1024_8b.nnue`. A temporary all-zero fixture was used solely to exercise Java and C++ UCI/search loops, then excluded from the deliverables. Both engines ran Hash=16, Threads=1 on five identical positions. A separate warm-up FEN was searched to target depth 18 before two alternating measurement rounds. Full rows are in `DEPTH-COMPARISON.md` and `SYNTHETIC-DEPTH-COMPARISON.csv`.
+The supplied `DEPTH-COMPARISON.md` and `SYNTHETIC-DEPTH-COMPARISON.csv` record the Stage 3 synthetic zero-network diagnostic. Stage 4 changed the TT representation/replacement behavior and wired the tuning surface; Stage 5 added the training-data scorer, so those numbers are **not a Stage 4 comparison**. The original archive has no official NNUE; the Stage 3 measurements must not be used as evidence of Stage 4 strength or device performance.
 
-At fixed target `go depth 10` (both report completed depth 9), C++ searched **1.38x** as many nodes in total across the ten paired samples, so search-tree behavior is still different. At fixed `go movetime 500`, average reported depth was **18.9 Java vs 19.7 C++**, and average reported NPS was **156,800 Java vs 212,834 C++**. Mean reported search time was 407 ms vs 362 ms. C++ went deeper in some positions and less deep in others; best moves matched in 8/10 time-limited comparisons. These are synthetic host results only, not device or strength results.
+A valid follow-up comparison requires the official network in both Java and C++, identical positions/options/hash/threads/limits, and repeated fixed-depth, fixed-node and fixed-time runs. Compare depth, nodes, NPS, time, score, PV and best move. Run on the A16 for device conclusions.
 
-A concrete soft-time mismatch was found and fixed. Java does not count best-move or score stability until there is a previous completed iteration. C++ previously counted its fallback first legal move as stability evidence in the first iteration, which could prematurely lower its soft-time budget. The native code now updates those counters only when `completedDepth > 0`. The post-fix synthetic host comparison is slightly better for C++ average completed depth, but position-level variability remains.
-
-The quiet-skip, incremental-selection, TT-move classification and soft-time corrections reduce identified mismatches. They do not prove complete parity: lazy generation stages, exact search branch logic and all tunables remain. A conclusive A16 diagnosis requires the official NNUE in both engines, Java-vs-C++ evaluation parity, an Android ARM64 build with instruction verification, and matched searches on the device. Compare depth with nodes, NPS, time, score and best move.
-
-## 5. Verification actually run for Stage 3
+## 5. Stage 5 verification actually run
 
 | Check | Result | Qualification |
 |---|---|---|
-| Fresh host C++17 `-O3 -DNDEBUG` build | Passed | GCC host build; not Android |
+| GCC C++17 host build, `-O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic` | Passed | Manually compiled with temporary zero-weight fixture; not the embedded-network CMake build |
 | Start-position perft depth 4 | 197,281 — passed | Standard chess |
 | Kiwipete perft depth 3 | 97,862 — passed | Standard chess |
 | En-passant endgame perft depth 4 | 43,238 — passed | Standard chess |
 | Promotion/castling perft depth 3 | 9,467 — passed | Standard chess |
 | Perft-suite position 5 depth 3 | 62,379 — passed | Standard chess |
 | Perft-suite position 6 depth 3 | 89,890 — passed | Standard chess |
-| Incremental accumulator self-check | Passed | Uses synthetic zero-weight fixture; checks delta/update mechanics only |
-| Chess960 self-check | Passed | Four castling overlap/origin cases, FEN, undo and accumulator mechanics |
-| ASan + UBSan | Passed | Perft, accumulator and Chess960 self-checks |
-| ThreadSanitizer | Passed | Four-thread depth-7 smoke search; no race report |
-| UCI Ponder/ponderhit smoke test | Passed | Host UCI process |
-| Java-vs-C++ depth harness | Completed | Synthetic zero network only; see section 4 |
+| `go perft 2` start position root divide | 400 — passed | Sorted root divide |
+| TT layout/mate/collision smoke test | Passed | `sizeof(TTEntry)==16`; positive/negative mate score round trips, four-way collision replacement, probe/store and clear |
+| UCI options and SPSA | 134 UCI options / 129 SPSA rows | 5 built-in options plus 129 Java tunables |
+| `verifyaccum` | Passed | Synthetic fixture; accumulator mechanics only |
+| `verify960` | Passed | Four castling overlap/origin cases, FEN, undo and accumulator mechanics |
+| Java 50-position Bench | Completed | Synthetic fixture; not comparable to official Bench performance |
+| `data-debugger` | Passed | Five test rows; three filtered, two retained, including final partial batch |
+| `scoredata` | Passed smoke test | One valid start-position row plus 9,999 prefiltered rows; 1 scored / 9,999 excluded; 20 workers, ~1.37 GB peak RSS |
+| ASan + UBSan | Passed | Start-position perft, accumulator and Chess960 checks |
+| Stage 4 ThreadSanitizer | **Not run** | Previous Stage 3 TSan result does not cover the Stage 4 TT changes |
 | Real NNUE score parity | **Blocked** | Official network missing |
-| Clean CMake embedded-network build | **Blocked as expected** | No verified network file supplied |
-| Android NDK build / runtime | Not run | NDK r27c unavailable in this environment |
-| Device depth/NPS and playing strength | Not run | Requires real network and A16 testing |
+| Clean CMake embedded-network build | **Blocked as expected** | No verified network supplied |
+| Android NDK build / runtime | Not run | Android toolchain/network unavailable here |
+| Device depth/NPS and playing strength | Not run | Requires official network and A16 testing |
 
 ## 6. Completion decision
 
-**Stage 3 is a useful, tested native development baseline, not a finished full port.** The most important remaining search task is translating the Java staged move picker and validating the complete search/configuration behavior against the Java reference. The 129 configurable tunables and the non-search utility/UCI surface also remain incomplete. Restore the exact original NNUE file before real evaluation comparisons, then run the Android build and on-device differential/strength tests.
+**Stage 5 is an expanded, host-tested native development baseline, not a finished full port.** The most important remaining tasks are Java-equivalent lazy move generation, branch-by-branch search and helper-thread differential validation, the remaining `scoredata` timeout/progress differences, Pretty/SAN/PGN utility coverage, then official-network evaluation parity and Android/device testing.

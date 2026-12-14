@@ -1,12 +1,19 @@
-# Calvin 6.2.0-SNAPSHOT — Native C++ Port (Stage 3)
+# Calvin 6.2.0-SNAPSHOT — Native C++ Port (Stage 5)
 
-The native engine is kept in this intentionally **flat** `calvin/` directory. The original Java source tree remains at its original project paths and is retained unchanged.
+The native implementation remains in the intentionally **flat** `calvin/` directory. The original Java project is retained at its original paths and is unchanged.
 
 ## Current status
 
-Stage 3 adds Chess960 castling, Shredder-FEN rook origins, incremental Chess960 NNUE deltas, persistent histories, correction-history tables, expanded PVS/pruning/reduction/extension logic, Lazy SMP workers, thread-safe shared TT access, and UCI `Ponder`/`ponderhit` behavior.
+Stage 5 advances the native search and utility surface:
 
-**This is not yet a full feature- or algorithm-parity port.** In particular, the Java staged move picker now has closer incremental selection/classification behavior, but the native implementation still generates the complete legal-move list up front rather than using Java’s lazy stage filters; the full 129-option EngineConfig tuning surface is not exposed/applied; and Java's pretty console, Bench, scoredata/training, SAN/PGN and utility facilities are not all ported. See [`PORT-AUDIT.md`](PORT-AUDIT.md) for the full coverage and remaining work.
+- Calvin's transposition table now uses the original four-entry bucket scheme, the 16-byte two-`uint64_t` entry encoding, Java's 32-bit Zobrist key matching/indexing and replacement policy, and Java-compatible mate-score normalization.
+- All 129 `EngineConfig` tunables are exposed through UCI `option` declarations and `setoption`; `params` emits the matching SPSA rows. Their values are connected to the native search/evaluation/time-management call sites.
+- Added `threats`, `params`, `hashfull`, `fen`, `display`/`d`, `pretty` toggle, `go perft`, sorted perft divide output, and the Java 50-position `bench` suite (including the three-run startup behavior).
+- Added the Java `scoredata` training-data scoring workflow with 20 workers, 64 MB per-worker TT, soft/hard node limits, 30-second search cap, 10,000-row batches and resume offsets.
+- Added a portable `data-debugger <input> <output>` command implementing the Java data filter and flushing the final partial batch.
+- Corrected invalid-FEN handling so a failed `position fen` command does not replace the existing board.
+
+**This is still not a complete feature-for-feature or algorithm-for-algorithm port.** The native search still generates all legal moves before selecting among stages; it does not yet reproduce Java's lazy `MoveGenerator` filters and staged move arrays. The scoredata implementation still needs full Java differential testing (including the Java 15-second future timeout); actual Pretty terminal rendering and the remaining SAN/PGN and standalone utility facilities are not fully ported. Full branch-by-branch search equivalence and Lazy SMP scheduling equivalence are not proven. See [`PORT-AUDIT.md`](PORT-AUDIT.md).
 
 ## Required network
 
@@ -14,7 +21,7 @@ The uploaded source archive does not contain the official `calvin1024_8b.nnue`. 
 
 `85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3`
 
-Place that **unchanged official file** at `src/main/resources/calvin1024_8b.nnue` or directly inside `calvin/`, or set `CALVIN_NET_FILE` / `-DCALVIN_NET_FILE=...`. The CMake build checks the exact size and hash before embedding. A missing or different file is rejected. No placeholder, zero-weight, or fabricated network is shipped.
+Place that **unchanged official file** at `src/main/resources/calvin1024_8b.nnue` or directly inside `calvin/`, or set `CALVIN_NET_FILE` / `-DCALVIN_NET_FILE=...`. CMake checks the exact size and hash before embedding. A missing or different file is rejected. No placeholder, zero-weight, or fabricated network is shipped.
 
 ## Host build
 
@@ -24,27 +31,28 @@ cmake --build build-calvin -j2
 ctest --test-dir build-calvin --output-on-failure
 ```
 
-With the official network available, run the full native checks:
+With the official network available, run:
 
 ```sh
 ./calvin/test-native.sh ./build-calvin/calvin
 ```
 
-The `test-native.sh` script includes the recorded Java NNUE output parity expectations and therefore requires the original verified network. It must not be run against a synthetic fixture and interpreted as an NNUE test.
+The test script includes the recorded Java NNUE output parity expectations and therefore requires the original verified network. It must not be run against a synthetic fixture and interpreted as an NNUE test.
 
-## UCI surface currently implemented
+## Native commands
 
-- `Hash`, `Threads`, `Ponder`, `UCI_Chess960`
-- `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `quit`
-- Search limits: depth, movetime, nodes, wtime/btime, winc/binc, infinite, ponder and searchmoves
-- Native diagnostics: `perft`, `d`, `eval`, `verifyaccum`, `verify960`, `help`
+- UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus all 129 Java tunables.
+- UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `quit`.
+- Search: `depth`, `movetime`, `nodes`, `wtime`/`btime`, `winc`/`binc`, `infinite`, `ponder`, `searchmoves`, and `go perft <depth>`.
+- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verifyaccum`, `verify960`.
+- Offline data filter: `calvin data-debugger <input-file> <output-file>`.
 
-The Java engine exposes many additional tunable options and commands. These are not silently claimed as implemented in C++.
+`scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like the Java implementation. The `pretty` command/option currently preserves the toggle interface; the full Java ANSI console presentation remains outstanding.
 
 ## Android build
 
-The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The native build was **not** run in this environment; the official network is also required. Do not treat the host build/sanitizer checks as Android verification.
+The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The Stage 4 Android build was **not** run in this environment; the official network is also required. Do not treat host builds or sanitizer checks as Android verification.
 
-## Depth comparison
+## Search comparison
 
-Use `compare-depth.py` to compare the Java and native UCI engines with identical positions, Hash, Threads and limits. The harness supports repeated warm-up on a separate FEN so the measured positions do not inherit warm-up TT entries. Both engines must use the same original verified NNUE. A zero-weight fixture can only smoke-test UCI/search plumbing; it cannot measure real search quality or strength. The included `SYNTHETIC-DEPTH-COMPARISON.csv` is explicitly a synthetic-only diagnostic, not a benchmark.
+`compare-depth.py` remains available for matched Java/native searches. The included Stage 3 synthetic depth comparison is historical and predates the Stage 4 TT/tunable changes. Rerun the harness with the same official network, options, positions and limits before drawing conclusions. Zero-weight fixtures test only plumbing and mechanics; they do not measure real evaluation, playing strength or A16 performance.

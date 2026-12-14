@@ -7,7 +7,7 @@ run_check() {
   local description="$1" expected="$2" input="$3"
   local output actual
   output="$(printf '%s\n' "$input" | "$BIN")"
-  actual="$(printf '%s\n' "$output" | sed -n 's/.*nodes \([0-9][0-9]*\).*/\1/p' | tail -1)"
+  actual="$(printf '%s\n' "$output" | sed -n -e 's/^Nodes searched: \([0-9][0-9]*\)$/\1/p' -e 's/.*nodes \([0-9][0-9]*\).*/\1/p' | tail -1)"
   if [[ "$actual" != "$expected" ]]; then
     echo "FAIL: $description (expected $expected, got ${actual:-no result})" >&2
     printf '%s\n' "$output" >&2
@@ -21,6 +21,30 @@ run_check "endgame/EP perft depth 4" 43238 $'position fen 8/2p5/3p4/KP5r/1R3p1k/
 run_check "promotion/castling perft depth 3" 9467 $'position fen r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1\nperft 3\nquit'
 run_check "promotion/perft suite position 5 depth 3" 62379 $'position fen rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8\nperft 3\nquit'
 run_check "middlegame/perft suite position 6 depth 3" 89890 $'position fen r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10\nperft 3\nquit'
+uci_output="$(printf 'uci\nquit\n' | "$BIN")"
+option_count="$(printf '%s\n' "$uci_output" | grep -c '^option name ')"
+[[ "$option_count" == 134 ]] || { echo "FAIL: expected 134 UCI options (5 built-in + 129 tunables), got $option_count" >&2; exit 1; }
+echo "PASS: UCI option surface = $option_count"
+params_output="$(printf 'setoption name LmrBase value 95\nparams\nquit\n' | "$BIN")"
+param_count="$(printf '%s\n' "$params_output" | grep -Ec '^[A-Za-z0-9]+, int,')"
+[[ "$param_count" == 129 ]] || { echo "FAIL: expected 129 SPSA parameters, got $param_count" >&2; exit 1; }
+printf '%s\n' "$params_output" | grep -q '^LmrBase, int, 95,' || { echo "FAIL: tunable setoption did not update params output" >&2; exit 1; }
+echo "PASS: 129 SPSA parameters and tunable setoption"
+go_perft_output="$(printf 'position startpos\ngo perft 2\nquit\n' | "$BIN")"
+printf '%s\n' "$go_perft_output" | grep -q '^Nodes searched: 400$' || { echo "FAIL: go perft root divide" >&2; exit 1; }
+echo "PASS: go perft root divide"
+filter_in="$(mktemp)"; filter_out="$(mktemp)"
+cat > "$filter_in" <<'DATA'
+fen1 | 100 | 0.5
+fen2 | 1000 | 0.0
+fen3 | -1000 | 1.0
+fen4 | 10000 | 0.5
+fen5 | -500 | 1.0
+DATA
+filter_log="$("$BIN" data-debugger "$filter_in" "$filter_out")"
+[[ "$(wc -l < "$filter_out")" -eq 2 ]] || { echo "FAIL: data-debugger final partial batch/filter" >&2; rm -f "$filter_in" "$filter_out"; exit 1; }
+rm -f "$filter_in" "$filter_out"
+echo "PASS: data-debugger filters and flushes partial batch"
 if ! printf 'verifyaccum\nquit\n' | "$BIN" | grep -q 'NNUE accumulator verification PASS'; then
   echo "FAIL: incremental NNUE accumulator updates" >&2; exit 1
 fi
@@ -40,7 +64,7 @@ for spec in \
   fen="${spec%%|*}"; expected="${spec##*|}"
   if [[ "$fen" == "startpos" ]]; then command_text=$'position startpos\neval\nquit'; else command_text="position fen $fen"$'\n''eval'$'\n''quit'; fi
   output="$(printf '%s\n' "$command_text" | "$BIN")"
-  actual="$(printf '%s\n' "$output" | sed -n 's/.*NNUE eval \(-*[0-9][0-9]*\) cp.*/\1/p' | tail -1)"
+  actual="$(printf '%s\n' "$output" | sed -n -e 's/^\(-*[0-9][0-9]*\)$/\1/p' -e 's/.*NNUE eval \(-*[0-9][0-9]*\) cp.*/\1/p' | tail -1)"
   [[ "$actual" == "$expected" ]] || { echo "FAIL: NNUE parity for $fen expected $expected got ${actual:-none}" >&2; exit 1; }
   echo "PASS: NNUE output parity $expected cp"
 done

@@ -1,3 +1,5 @@
+> **Historical Stage 3 diagnostic only.** Stage 4 subsequently changed TT layout/replacement and search-tunable wiring. These synthetic zero-network numbers are not a Stage 4 benchmark or strength comparison.
+
 # Calvin Java vs C++ — synthetic depth diagnostic
 
 ## Critical limitation

@@ -28,6 +28,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #if defined(__aarch64__) || defined(__ARM_NEON)
@@ -45,6 +46,10 @@ extern const unsigned char calvin_net_end[];
 #endif
 
 namespace calvin {
+
+std::atomic<bool> UCI_OUTPUT_ENABLED{true};
+int tunable_value(const char* name,int fallback);
+int see_value(int type);
 
 constexpr int MAX_PLY = 96;
 constexpr int INF = 32000;
@@ -486,7 +491,6 @@ std::vector<Move> generate_legal(Board& b, bool capturesOnly=false) {
     return out;
 }
 
-constexpr int CALVIN_SEE_VALUES[6] = {102, 320, 338, 493, 906, 0};
 
 bool piece_attacks_square(const Board& b, int from, int target) {
     int pc = b.sq[from];
@@ -540,7 +544,7 @@ int exchange_gain(Board& b, int target, int side, int occupantType, int depth) {
     int reply = exchange_gain(b, target, 1 - side, attackerType, depth + 1);
     b.sq[from] = attacker;
     b.sq[target] = oldTarget;
-    return std::max(0, CALVIN_SEE_VALUES[occupantType] - reply);
+    return std::max(0, see_value(occupantType) - reply);
 }
 
 bool see_ge(const Board& board, Move move, int threshold) {
@@ -550,10 +554,10 @@ bool see_ge(const Board& board, Move move, int threshold) {
     if (!moving) return false;
     int capturedSquare = move.ep() ? move.to() + (side == WHITE ? -8 : 8) : move.to();
     int captured = board.sq[capturedSquare];
-    int immediate = captured ? CALVIN_SEE_VALUES[type_of(captured)] : 0;
+    int immediate = captured ? see_value(type_of(captured)) : 0;
     int occupantType = type_of(moving);
     if (move.promotion()) {
-        immediate += CALVIN_SEE_VALUES[move.promo_type()] - CALVIN_SEE_VALUES[PAWN];
+        immediate += see_value(move.promo_type()) - see_value(PAWN);
         occupantType = move.promo_type();
     }
     Board after = board;
@@ -770,52 +774,102 @@ int evaluate(const Board& b,const Accumulator& a) {
 
 // --- Transposition table and Calvin-style iterative PVS search ---
 enum Bound : uint8_t { BOUND_NONE=0, BOUND_UPPER=1, BOUND_LOWER=2, BOUND_EXACT=3 };
-struct TTEntry { uint64_t key=0; uint16_t move=0; int16_t score=0; int16_t eval=0; int8_t depth=-1; uint8_t bound=BOUND_NONE; uint8_t age=0; uint8_t pad=0; bool pv=false; };
+struct TTEntry {
+    // Calvin Java's exact 16-byte two-long HashEntry representation:
+    // key: [static eval:16][age:16][zobrist low:32]
+    // val: [score:32][move:16][flag:4][pv:4][depth:8]
+    uint64_t key=0;
+    uint64_t value=0;
+    uint32_t zobrist() const { return static_cast<uint32_t>(key); }
+    uint16_t age() const { return static_cast<uint16_t>(key>>32); }
+    int16_t eval() const { return static_cast<int16_t>(key>>48); }
+    uint16_t move() const { return static_cast<uint16_t>(value>>16); }
+    int32_t score() const { return static_cast<int32_t>(value>>32); }
+    int depth() const { return static_cast<int>(value&0xffu); }
+    uint8_t java_flag() const { return static_cast<uint8_t>((value>>12)&0xfu); }
+    Bound bound() const {
+        switch(java_flag()) { case 0:return BOUND_EXACT; case 1:return BOUND_LOWER; case 2:return BOUND_UPPER; default:return BOUND_NONE; }
+    }
+    bool pv() const { return ((value>>8)&0xfu)==1; }
+    void set_age(uint16_t a) { key=(key&0xffff0000ffffffffULL)|(static_cast<uint64_t>(a)<<32); }
+    void set_key(uint64_t zobristKey,int staticEval,uint16_t a) {
+        key=(zobristKey&0xffffffffULL)|(static_cast<uint64_t>(a)<<32)|(static_cast<uint64_t>(static_cast<uint16_t>(staticEval))<<48);
+    }
+    void set_value(int s,uint16_t m,Bound b,int d,bool isPv) {
+        uint8_t f=3; switch(b){case BOUND_EXACT:f=0;break;case BOUND_LOWER:f=1;break;case BOUND_UPPER:f=2;break;default:f=3;break;}
+        const uint8_t storedDepth=static_cast<uint8_t>(std::min(d,255));
+        value=(static_cast<uint64_t>(static_cast<uint32_t>(s))<<32)
+             |(static_cast<uint64_t>(m)<<16)|(static_cast<uint64_t>(f)<<12)
+             |(static_cast<uint64_t>(isPv?1:0)<<8)|storedDepth;
+    }
+};
+static_assert(sizeof(TTEntry)==16,"Calvin TT entries must remain exactly 16 bytes");
 class TranspositionTable {
+    static constexpr size_t BUCKET_SIZE=4;
     std::vector<TTEntry> table;
-    uint8_t generation=0;
+    uint16_t generation=0;
     mutable std::shared_mutex mutex;
+    size_t bucket_index(uint64_t key) const {
+        const uint64_t folded=(key^(key>>32))&0x7fffffffULL;
+        return static_cast<size_t>(folded%(table.size()-(BUCKET_SIZE-1))) & ~(BUCKET_SIZE-1);
+    }
 public:
     void resize(int mb){
         std::unique_lock<std::shared_mutex> lock(mutex);
-        size_t n=std::max<size_t>(1024,(static_cast<size_t>(std::clamp(mb,1,1024))*1024*1024)/sizeof(TTEntry));
+        size_t n=std::max<size_t>(BUCKET_SIZE,(static_cast<size_t>(std::clamp(mb,1,1024))*1024*1024)/16);
+        n=(n/BUCKET_SIZE)*BUCKET_SIZE;
         table.assign(n,TTEntry{});generation=0;
     }
     void clear(){std::unique_lock<std::shared_mutex> lock(mutex);std::fill(table.begin(),table.end(),TTEntry{});generation=0;}
     void new_search(){std::unique_lock<std::shared_mutex> lock(mutex);++generation;}
-    bool probe(uint64_t key, TTEntry& out) const {
-        std::shared_lock<std::shared_mutex> lock(mutex);
-        if(table.empty()) return false;
-        const TTEntry& e=table[key%table.size()];
-        if(e.bound==BOUND_NONE||e.key!=key) return false;
-        out=e; return true;
+    bool probe(uint64_t key,TTEntry& out) const {
+        std::unique_lock<std::shared_mutex> lock(mutex);
+        if(table.size()<BUCKET_SIZE)return false;
+        const size_t first=bucket_index(key);const uint32_t wanted=static_cast<uint32_t>(key);
+        for(size_t i=first;i<first+BUCKET_SIZE;++i){
+            TTEntry& e=const_cast<TTEntry&>(table[i]);
+            if(e.key!=0&&e.zobrist()==wanted){e.set_age(generation);out=e;return true;}
+        }
+        return false;
     }
     void store(uint64_t key,Move m,int score,int eval,int depth,Bound bound,int ply,bool pv=false){
         std::unique_lock<std::shared_mutex> lock(mutex);
-        if(table.empty())return;
-        TTEntry& e=table[key%table.size()];
-        if(e.key!=key||depth>=e.depth-2||e.age!=generation){
-            e.key=key;e.move=m.v;e.score=static_cast<int16_t>(score>MATE_BOUND?score+ply:score< -MATE_BOUND?score-ply:score);
-            e.eval=static_cast<int16_t>(std::clamp(eval,-32767,32767));e.depth=static_cast<int8_t>(std::clamp(depth,-1,MAX_PLY));
-            e.bound=bound;e.age=generation;e.pv=pv;
+        if(table.size()<BUCKET_SIZE)return;
+        const size_t first=bucket_index(key);const uint32_t wanted=static_cast<uint32_t>(key);
+        // Match HashEntry.calculateMateScore() in Java.
+        if(score>MATE_BOUND)score-=ply;else if(score< -MATE_BOUND)score+=ply;
+        size_t replacement=first;int minDepth=std::numeric_limits<int>::max();bool replacedByAge=false;
+        for(size_t i=first;i<first+BUCKET_SIZE;++i){
+            TTEntry& e=table[i];
+            if(e.key==0){replacement=i;break;}
+            if(bound==BOUND_EXACT){replacement=i;break;}
+            if(e.bound()==BOUND_NONE){replacement=i;break;}
+            if(e.zobrist()==wanted){
+                if(depth>=e.depth()-4){if(!m&&e.move())m.v=e.move();replacement=i;break;}
+                else {if(e.depth()>=5&&e.bound()!=BOUND_EXACT){const int oldScore=e.score();e.set_value(oldScore,e.move(),e.bound(),e.depth()-1,e.pv());}return;}
+            }
+            if(generation>e.age()){replacedByAge=true;replacement=i;}
+            if(!replacedByAge&&e.depth()<minDepth){minDepth=e.depth();replacement=i;}
         }
+        table[replacement].set_key(key,eval,generation);
+        table[replacement].set_value(score,m.v,bound,depth,pv);
     }
     int fill_permille() const {
         std::shared_lock<std::shared_mutex> lock(mutex);
-        if(table.empty()) return 0;
-        size_t filled=0;
-        for(size_t i=0;i<1000;++i){const size_t index=(i*table.size())/1000;if(table[index].bound!=BOUND_NONE&&table[index].age==generation)++filled;}
+        size_t filled=0;const size_t samples=std::min<size_t>(1000,table.size());
+        for(size_t i=0;i<samples;++i)if(table[i].key!=0)++filled;
         return static_cast<int>(filled);
     }
     size_t bytes()const{std::shared_lock<std::shared_mutex> lock(mutex);return table.size()*sizeof(TTEntry);}
-    static int score_from_tt(int s,int ply){return s>MATE_BOUND?s-ply:s< -MATE_BOUND?s+ply:s;}
+    static int score_from_tt(int s,int ply){return s>MATE_BOUND?s+ply:s< -MATE_BOUND?s-ply:s;}
 };
 
 struct SearchLimits {
     int depth = MAX_PLY;
     int64_t softTimeMs = -1;
     int64_t hardTimeMs = -1;
-    uint64_t nodeLimit = 0; // Java SearchLimits treats UCI nodes as a soft, iteration-boundary limit.
+    uint64_t nodeLimit = 0; // Soft node limit, checked between iterative-deepening iterations.
+    uint64_t hardNodeLimit = 0; // Hard node limit, polled on the Java 4096-node cadence.
     bool infinite = false;
     std::vector<Move> searchMoves;
 };
@@ -831,6 +885,7 @@ class Searcher {
     int64_t softTimeMs = -1;
     int64_t hardTimeMs = -1;
     uint64_t nodeLimit = 0;
+    uint64_t hardNodeLimit = 0;
     uint64_t nodes = 0;
     int seldepth = 0;
     // Calvin's Java history layout is indexed by side, moving piece, and destination.
@@ -870,10 +925,9 @@ class Searcher {
     bool should_stop() {
         if (stop.load(std::memory_order_relaxed)) return true;
         // Match Java's hard-limit polling cadence (SearchLimits checks every 4096 nodes).
-        if (!pondering.load(std::memory_order_relaxed) && (nodes & 4095ULL) == 0 && hasHardDeadline &&
-            std::chrono::steady_clock::now() >= hardDeadline) {
-            stop.store(true, std::memory_order_relaxed);
-            return true;
+        if(!pondering.load(std::memory_order_relaxed)&&(nodes&4095ULL)==0){
+            if(hardNodeLimit>0&&nodes>=hardNodeLimit){stop.store(true,std::memory_order_relaxed);return true;}
+            if(hasHardDeadline&&std::chrono::steady_clock::now()>=hardDeadline){stop.store(true,std::memory_order_relaxed);return true;}
         }
         return false;
     }
@@ -886,22 +940,23 @@ class Searcher {
 
         static constexpr double BM_STABILITY[] = {2.50, 1.20, 0.90, 0.80, 0.75};
         static constexpr double SCORE_STABILITY[] = {1.25, 1.15, 1.00, 0.94, 0.88};
-        double scale = BM_STABILITY[std::min(bestMoveStability, 4)]
-                     * SCORE_STABILITY[std::min(scoreStability, 4)];
+        const double bestMoveScale=depth<tunable_value("BmStabilityMinDepth",0)?1.0:BM_STABILITY[std::min(bestMoveStability,4)];
+        const double scoreScale=depth<tunable_value("ScoreStabilityMinDepth",0)?1.0:SCORE_STABILITY[std::min(scoreStability,4)];
+        double scale=bestMoveScale*scoreScale;
 
-        if (depth >= 5 && nodes > 0 && bestMove) {
+        if (depth >= tunable_value("NodeTmMinDepth",5) && nodes > 0 && bestMove) {
             const double fraction = static_cast<double>(rootMoveNodes[bestMove.from()][bestMove.to()])
                                   / static_cast<double>(nodes);
-            scale *= (1.70 - fraction) * 1.51;
+            scale *= (tunable_value("NodeTmBase",170)/100.0 - fraction) * (tunable_value("NodeTmScale",151)/100.0);
         }
-        if (depth >= 4 && std::abs(score) < MATE_BOUND) {
-            const double complexity = 0.80 * std::log(static_cast<double>(depth))
+        if (depth >= tunable_value("ComplexityTmMinDepth",4) && std::abs(score) < MATE_BOUND) {
+            const double complexity = (tunable_value("ComplexityTmDiffBase",80)/100.0) * std::log(static_cast<double>(depth))
                                      * std::abs(rootEval - score);
-            scale *= 0.70 + std::min(200.0, std::max(0.0, complexity)) / 400.0;
+            scale *= (tunable_value("ComplexityTmScaleBase",70)/100.0) + std::min(static_cast<double>(tunable_value("ComplexityTmScaleMax",200)), std::max(0.0, complexity)) / tunable_value("ComplexityTmScaleDivisor",400);
         }
-        scale = std::clamp(scale, 0.12, 2.45);
+        scale = std::clamp(scale, tunable_value("SoftTimeScaleMin",12)/100.0, tunable_value("SoftTimeScaleMax",245)/100.0);
         int64_t adjusted = static_cast<int64_t>(softTimeMs * scale);
-        const int64_t hardCap = std::max<int64_t>(0, hardTimeMs - 50); // UCI overhead default: 50 ms.
+        const int64_t hardCap = std::max<int64_t>(0, hardTimeMs - tunable_value("UciOverhead",50));
         adjusted = std::min(adjusted, hardCap);
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start).count();
@@ -918,10 +973,6 @@ public:
         killers = {};
     }
 private:
-    static constexpr int QUIET_HIST_MAX = 8033;
-    static constexpr int CAPT_HIST_MAX = 8488;
-    static constexpr int CONT_HIST_MAX = 8003;
-    static constexpr int SEE_VALUE[6] = {102, 320, 338, 493, 906, 0};
 
     static size_t correction_index(uint64_t key) {
         return static_cast<size_t>(key & 0x7fffffffULL) % 16384u;
@@ -938,12 +989,12 @@ private:
         const size_t p=correction_index(board.pawn_key);
         const size_t w=correction_index(board.non_pawn_keys[WHITE]);
         const size_t b=correction_index(board.non_pawn_keys[BLACK]);
-        int pawn=pawnCorrection[stm][p]*99/100;
-        int white=whiteNonPawnCorrection[stm][w];
-        int black=blackNonPawnCorrection[stm][b];
+        int pawn=pawnCorrection[stm][p]*tunable_value("CorrPawnWeight",99)/100;
+        int white=whiteNonPawnCorrection[stm][w]*tunable_value("CorrNonPawnWeight",100)/100;
+        int black=blackNonPawnCorrection[stm][b]*tunable_value("CorrNonPawnWeight",100)/100;
         int counter=0;
         if(ply>0&&stackMoves[ply-1]&&stackPieceTypes[ply-1]>=0)
-            counter=counterCorrection[stm][stackPieceTypes[ply-1]][stackMoves[ply-1].to()]*96/100;
+            counter=counterCorrection[stm][stackPieceTypes[ply-1]][stackMoves[ply-1].to()]*tunable_value("CorrCounterWeight",96)/100;
         return (pawn+white+black+counter)/64;
     }
     int correction_complexity(int ply) const {
@@ -951,12 +1002,12 @@ private:
         const size_t p=correction_index(board.pawn_key);
         const size_t w=correction_index(board.non_pawn_keys[WHITE]);
         const size_t b=correction_index(board.non_pawn_keys[BLACK]);
-        const int pawn=pawnCorrection[stm][p]*99/100;
-        const int white=whiteNonPawnCorrection[stm][w];
-        const int black=blackNonPawnCorrection[stm][b];
+        const int pawn=pawnCorrection[stm][p]*tunable_value("CorrPawnWeight",99)/100;
+        const int white=whiteNonPawnCorrection[stm][w]*tunable_value("CorrNonPawnWeight",100)/100;
+        const int black=blackNonPawnCorrection[stm][b]*tunable_value("CorrNonPawnWeight",100)/100;
         int counter=0;
         if(ply>0&&stackMoves[ply-1]&&stackPieceTypes[ply-1]>=0)
-            counter=counterCorrection[stm][stackPieceTypes[ply-1]][stackMoves[ply-1].to()]*96/100;
+            counter=counterCorrection[stm][stackPieceTypes[ply-1]][stackMoves[ply-1].to()]*tunable_value("CorrCounterWeight",96)/100;
         return pawn*pawn+white*white+black*black+counter*counter;
     }
     void update_correction_history(int ply,int depth,int score,int staticEval) {
@@ -1001,9 +1052,9 @@ private:
         if(cap<0)return 0;
         int attacker=type_of(b.sq[m.from()]);
         int hist=capture_history_score(b,m);
-        int score=CALVIN_SEE_VALUES[cap]+hist/4;
-        int seeThreshold=qsearch?(-score/5+20):(-score/4-2); // Java SeeQsNoisy* vs SeeNoisy* defaults.
-        return (see_ge(b,m,seeThreshold)?1500000:-300000) + score * 16 - CALVIN_SEE_VALUES[attacker];
+        int score=see_value(cap)+hist/4;
+        int seeThreshold=qsearch?(-score/tunable_value("SeeQsNoisyDivisor",5)+tunable_value("SeeQsNoisyOffset",20)):(-score/tunable_value("SeeNoisyDivisor",4)+tunable_value("SeeNoisyOffset",-2)); // Java SeeQsNoisy* vs SeeNoisy* defaults.
+        return (see_ge(b,m,seeThreshold)?1500000:-300000) + score * 16 - see_value(attacker);
     }
     int move_score(const Board& b,Move m,Move hash,int ply,bool forceBadNoisy=false,bool qsearch=false)const{
         if(m.v==hash.v&&hash)return 2000000;
@@ -1012,7 +1063,7 @@ private:
         if(m.promotion()) {
             const int promotedType=m.promo_type();
             if(promotedType<KNIGHT || promotedType>QUEEN) return -1000000;
-            const int promotionGain=CALVIN_SEE_VALUES[promotedType]-CALVIN_SEE_VALUES[PAWN];
+            const int promotionGain=see_value(promotedType)-see_value(PAWN);
             return (promotedType==QUEEN?1500000:-300000)+promotionGain;
         }
         if(m.ep()||b.sq[m.to()])return capture_score(b,m,qsearch);
@@ -1022,21 +1073,21 @@ private:
         // it is first excluded from generated noisy/quiet lists, then scored here.
         if(!qsearch&&ply<MAX_PLY){if(killers[ply][0]==m.v)return 1300000;if(killers[ply][1]==m.v)return 1250000;}
         if(forceBadNoisy) return -300000 + hist;
-        return (hist >= -217 ? 900000 : -500000) + hist;
+        return (hist >= tunable_value("GoodQuietThreshold",-217) ? 900000 : -500000) + hist;
     }
     void update_quiet(Move m,int ply,int depth,bool good){
         int side=board.white_to_move?WHITE:BLACK;
         int pieceType=type_of(board.sq[m.from()]);
         if(pieceType<0)return;
-        int bonus = good ? std::min(207*depth,1202) : -std::min(200*depth,1255);
+        int bonus = good ? std::min(tunable_value("QuietHistBonusScale",207)*depth,tunable_value("QuietHistBonusMax",1202)) : -std::min(tunable_value("QuietHistMalusScale",200)*depth,tunable_value("QuietHistMalusMax",1255));
         auto& qh=quietHistory[side][pieceType][m.to()];
-        qh=static_cast<int16_t>(gravity_update(qh,bonus,QUIET_HIST_MAX));
+        qh=static_cast<int16_t>(gravity_update(qh,bonus,tunable_value("QuietHistMaxScore",8033)));
         for(int back : {1,2}) {
             int at=ply-back;
             if(at<0||!stackMoves[at]||stackPieceTypes[at]<0)continue;
             auto& ch=continuationHistory[cont_index(side,stackPieceTypes[at],stackMoves[at].to(),pieceType,m.to())];
-            int cb=good?std::min(204*depth,1229):-std::min(205*depth,1067);
-            ch=static_cast<int16_t>(gravity_update(ch,cb,CONT_HIST_MAX));
+            int cb=good?std::min(tunable_value("ContHistBonusScale",204)*depth,tunable_value("ContHistBonusMax",1229)):-std::min(tunable_value("ContHistMalusScale",205)*depth,tunable_value("ContHistMalusMax",1067));
+            ch=static_cast<int16_t>(gravity_update(ch,cb,tunable_value("ContHistMaxScore",8003)));
         }
         if(good&&ply<MAX_PLY&&killers[ply][0]!=m.v){killers[ply][1]=killers[ply][0];killers[ply][0]=m.v;}
     }
@@ -1045,11 +1096,11 @@ private:
         int attacker=type_of(board.sq[m.from()]);
         int victim=m.ep()?PAWN:(board.sq[m.to()]?type_of(board.sq[m.to()]):-1);
         if(attacker<0||victim<0)return;
-        int bonus=good?std::min(192*depth,1250):-std::min(211*depth,1185);
+        int bonus=good?std::min(tunable_value("CaptHistBonusScale",192)*depth,tunable_value("CaptHistBonusMax",1250)):-std::min(tunable_value("CaptHistMalusScale",211)*depth,tunable_value("CaptHistMalusMax",1185));
         auto& h=captureHistory[side][attacker][m.to()][victim];
-        h=static_cast<int16_t>(gravity_update(h,bonus,CAPT_HIST_MAX));
+        h=static_cast<int16_t>(gravity_update(h,bonus,tunable_value("CaptHistMaxScore",8488)));
     }
-    std::vector<Move> pv_line(int maxPly){Board copy=board;std::vector<Move> pv;for(int i=0;i<maxPly;++i){TTEntry e;if(!tt.probe(copy.key,e)||!e.move)break;Move m{ };m.v=e.move;auto legal=generate_legal(copy);auto it=std::find(legal.begin(),legal.end(),m);if(it==legal.end())break;pv.push_back(m);Undo u=copy.do_move(m);(void)u;}return pv;}
+    std::vector<Move> pv_line(int maxPly){Board copy=board;std::vector<Move> pv;for(int i=0;i<maxPly;++i){TTEntry e;if(!tt.probe(copy.key,e)||!e.move())break;Move m{ };m.v=e.move();auto legal=generate_legal(copy);auto it=std::find(legal.begin(),legal.end(),m);if(it==legal.end())break;pv.push_back(m);Undo u=copy.do_move(m);(void)u;}return pv;}
 
     int qsearch(int alpha,int beta,int ply){
         if(should_stop())return alpha;
@@ -1058,27 +1109,27 @@ private:
         if(ply>0&&board.drawn())return 0;
         TTEntry te{};
         const bool ttHit=tt.probe(board.key,te);
-        Move hash{}; if(ttHit)hash.v=te.move;
+        Move hash{}; if(ttHit)hash.v=te.move();
         int rawStaticEval=-INF, stand=-INF;
         Bound qBound=BOUND_UPPER;
         const bool check=board.in_check();
         if(!check){
-            rawStaticEval=ttHit?te.eval:evaluate(board,accum[ply]);
+            rawStaticEval=ttHit?te.eval():evaluate(board,accum[ply]);
             stand=rawStaticEval;
             if(ttHit){
-                int tts=TranspositionTable::score_from_tt(te.score,ply);
-                if(te.bound==BOUND_EXACT)stand=tts;
-                else if(te.bound==BOUND_LOWER&&tts>=rawStaticEval)stand=tts;
-                else if(te.bound==BOUND_UPPER&&tts<=rawStaticEval)stand=tts;
+                int tts=TranspositionTable::score_from_tt(te.score(),ply);
+                if(te.bound()==BOUND_EXACT)stand=tts;
+                else if(te.bound()==BOUND_LOWER&&tts>=rawStaticEval)stand=tts;
+                else if(te.bound()==BOUND_UPPER&&tts<=rawStaticEval)stand=tts;
             }
             if(stand>=beta){
-                if(!ttHit||te.bound==BOUND_NONE)tt.store(board.key,Move{},stand,rawStaticEval,-1,BOUND_LOWER,ply);
+                if(!ttHit||te.bound()==BOUND_NONE)tt.store(board.key,Move{},stand,rawStaticEval,-1,BOUND_LOWER,ply);
                 return stand;
             }
             if(stand>alpha){alpha=stand;qBound=BOUND_EXACT;}
         }
         int bestScore=check?-INF:stand;
-        const int futilityScore=bestScore+116; // Calvin QsFpMargin=116.
+        const int futilityScore=bestScore+tunable_value("QsFpMargin",116); // Calvin QsFpMargin=116.
         auto moves=generate_legal(board,!check);
         std::vector<std::pair<int,Move>> rankedMoves;rankedMoves.reserve(moves.size());
         for(Move move:moves)rankedMoves.emplace_back(move_score(board,move,hash,ply,false,true),move);
@@ -1100,12 +1151,12 @@ private:
             const int capturedType=m.ep()?PAWN:(board.sq[m.to()]?type_of(board.sq[m.to()]):-1);
             const bool recapture=ply>0&&stackMoves[ply-1]&&stackMoves[ply-1].to()==m.to();
             if(!check&&capture&&!promotion&&!recapture&&capturedType>=0
-                    &&stand+CALVIN_SEE_VALUES[capturedType]+108<alpha)continue; // Calvin DpMargin=108.
+                    &&stand+see_value(capturedType)+tunable_value("DpMargin",108)<alpha)continue; // Calvin DpMargin=108.
             if(!check&&capture&&!recapture&&futilityScore<=alpha&&!see_ge(board,m,1)){
                 bestScore=std::max(bestScore,futilityScore);
                 continue;
             }
-            if(!check&&!recapture&&!see_ge(board,m,-42))continue; // Calvin QsSeeThreshold=-42.
+            if(!check&&!recapture&&!see_ge(board,m,tunable_value("QsSeeThreshold",-42)))continue;
             if(check&&moveCount>1&&quiet&&std::abs(bestScore)<=MATE_BOUND)break;
             Undo u=board.do_move(m);
             stackMoves[ply]=m;stackPieceTypes[ply]=static_cast<int8_t>(movingType);stackCaptures[ply]=static_cast<uint8_t>(capture);
@@ -1144,26 +1195,26 @@ private:
         Move ttMove{};
         TTEntry te{};
         const bool ttHit=!singularSearch&&tt.probe(board.key,te);
-        const bool ttPv=pvNode||(ttHit&&te.pv);
+        const bool ttPv=pvNode||(ttHit&&te.pv());
         bool ttPrune=false;
         if(ttHit){
-            ttMove.v=te.move;
-            const int ttScore=TranspositionTable::score_from_tt(te.score,ply);
-            if(!rootNode&&te.depth>=depth+(pvNode?2:0)&&(ttScore<=alpha||cutNode)){
-                const bool within=te.bound==BOUND_EXACT
-                    ||(te.bound==BOUND_UPPER&&ttScore<=alpha)
-                    ||(te.bound==BOUND_LOWER&&ttScore>=beta);
+            ttMove.v=te.move();
+            const int ttScore=TranspositionTable::score_from_tt(te.score(),ply);
+            if(!rootNode&&te.depth()>=depth+(pvNode?2:0)&&(ttScore<=alpha||cutNode)){
+                const bool within=te.bound()==BOUND_EXACT
+                    ||(te.bound()==BOUND_UPPER&&ttScore<=alpha)
+                    ||(te.bound()==BOUND_LOWER&&ttScore>=beta);
                 if(within){
                     ttPrune=true;
                     if(!pvNode)return ttScore;
                     --depth;
-                } else if(depth<=6) {
+                } else if(depth<=tunable_value("TtExtDepth",6)) {
                     ++depth;
                 }
             }
         }
         // Internal iterative reductions match Calvin's PV/cut-node and TT-depth conditions.
-        if(!rootNode&&(pvNode||cutNode)&&(!ttHit||!ttMove||te.depth<depth-4)&&depth>=4)--depth;
+        if(!rootNode&&(pvNode||cutNode)&&(!ttHit||!ttMove||te.depth()<depth-tunable_value("IirDepth",4))&&depth>=tunable_value("IirDepth",4))--depth;
         if(depth<=0&&!inCheck)return qsearch(alpha,beta,ply);
 
         int rawStaticEval=-INF,uncorrectedEval=-INF,staticEval=0,complexity=0;
@@ -1173,16 +1224,16 @@ private:
             staticEval=stackStaticEval[ply];
             complexity=stackComplexity[ply];
         } else if(!inCheck){
-            rawStaticEval=ttHit?te.eval:evaluate(board,accum[ply]);
+            rawStaticEval=ttHit?te.eval():evaluate(board,accum[ply]);
             uncorrectedEval=rawStaticEval;
             const int correction=ttMove?0:correction_value(ply);
             complexity=ttMove?0:correction_complexity(ply);
             staticEval=rawStaticEval+correction;
             if(ttHit){
-                const int ttScore=TranspositionTable::score_from_tt(te.score,ply);
-                const bool canUse=(te.bound==BOUND_EXACT)
-                    ||(te.bound==BOUND_LOWER&&ttScore>=rawStaticEval)
-                    ||(te.bound==BOUND_UPPER&&ttScore<=rawStaticEval);
+                const int ttScore=TranspositionTable::score_from_tt(te.score(),ply);
+                const bool canUse=(te.bound()==BOUND_EXACT)
+                    ||(te.bound()==BOUND_LOWER&&ttScore>=rawStaticEval)
+                    ||(te.bound()==BOUND_UPPER&&ttScore<=rawStaticEval);
                 if(canUse){staticEval=ttScore;uncorrectedEval=ttScore;}
             }
         }
@@ -1199,14 +1250,14 @@ private:
                 &&!stackMoves[ply-1].promotion()&&stackHasStaticEval[ply-1]
                 &&stackPieceTypes[ply-1]>=0){
             const int previousSide=1-(board.white_to_move?WHITE:BLACK);
-            const int dynamicBonus=std::clamp(-10*(staticEval+stackStaticEval[ply-1]),-93,199);
+            const int dynamicBonus=std::clamp(-tunable_value("DynamicPolicyMult",10)*(staticEval+stackStaticEval[ply-1]),tunable_value("DynamicPolicyMin",-93),tunable_value("DynamicPolicyMax",199));
             auto& qh=quietHistory[previousSide][stackPieceTypes[ply-1]][stackMoves[ply-1].to()];
-            qh=static_cast<int16_t>(gravity_update(qh,dynamicBonus,QUIET_HIST_MAX));
+            qh=static_cast<int16_t>(gravity_update(qh,dynamicBonus,tunable_value("QuietHistMaxScore",8033)));
         }
         // Hindsight extension: recover part of a parent reduction when the child
         // static evaluation says the position is substantially improving.
-        if(!singularSearch&&!inCheck&&!rootNode&&priorReduction>=3&&stackHasStaticEval[ply-1]
-                &&staticEval+stackStaticEval[ply-1]<2)++depth;
+        if(!singularSearch&&!inCheck&&!rootNode&&priorReduction>=tunable_value("HindsightExtensionLimit",3)&&stackHasStaticEval[ply-1]
+                &&staticEval+stackStaticEval[ply-1]<tunable_value("HindsightEvalDiff",2))++depth;
 
         const bool improving=!rootNode&&ply>1&&!inCheck&&staticEval>stackStaticEval[ply-2];
         const bool opponentWorsening=!rootNode&&!inCheck&&stackHasStaticEval[ply-1]
@@ -1215,16 +1266,16 @@ private:
         // Pre-move pruning: source defaults for reverse futility, razoring and
         // verified null-move pruning.
         if(!singularSearch&&!pvNode&&!inCheck){
-            const int rfpMargin=depth*64-(improving?60:-2)-(opponentWorsening?13:-1)+(parentPvNode?16:-4);
-            if(depth<=9&&std::abs(alpha)<MATE_BOUND&&staticEval-rfpMargin>=beta)
+            const int rfpMargin=depth*tunable_value("RfpMargin",64)-(improving?tunable_value("RfpImprovingMargin",60):tunable_value("RfpNotImprovingMargin",-2))-(opponentWorsening?tunable_value("RfpWorseningMargin",13):tunable_value("RfpNotWorseningMargin",-1))+(parentPvNode?tunable_value("RfpParentPvMargin",16):tunable_value("RfpNotParentPvMargin",-4));
+            if(depth<=tunable_value("RfpDepth",9)&&std::abs(alpha)<MATE_BOUND&&staticEval-rfpMargin>=beta)
                 return beta+(staticEval-beta)/3;
-            if(depth<=4&&staticEval+473*depth<alpha){int razor=qsearch(alpha,alpha+1,ply);if(razor<alpha)return razor;}
-            if(allowNull&&ply>0&&depth>=3&&std::abs(beta)<MATE_BOUND
+            if(depth<=tunable_value("RazorDepth",4)&&staticEval+tunable_value("RazorMargin",473)*depth<alpha){int razor=qsearch(alpha,alpha+1,ply);if(razor<alpha)return razor;}
+            if(allowNull&&ply>0&&depth>=tunable_value("NmpDepth",0)&&std::abs(beta)<MATE_BOUND
                     &&board.has_non_pawn_material(board.white_to_move?WHITE:BLACK)
                     &&staticEval>=beta&&(!ttHit||cutNode
-                    ||TranspositionTable::score_from_tt(te.score,ply)>=beta)){
+                    ||TranspositionTable::score_from_tt(te.score(),ply)>=beta)){
                 Undo nu=board.do_null();accum[ply+1]=accum[ply];
-                int r=3+depth/2+std::min(4,std::max(0,(staticEval-beta)/204));
+                int r=tunable_value("NmpBase",3)+depth/tunable_value("NmpDivisor",2)+std::min(tunable_value("NmpEvalMaxReduction",4),std::max(0,(staticEval-beta)/tunable_value("NmpEvalScale",204)));
                 int score=-search(depth-r,ply+1,-beta,-beta+1,false,!cutNode,false);
                 board.undo_move(nu);
                 if(score>=beta){
@@ -1285,59 +1336,59 @@ private:
 
             int extension=inCheck?1:0;
             int reduction=0;
-            const int lmrMinMoves=(pvNode?4:3)+(rootNode?1:0);
-            const bool doLmr=depth>=2&&moveCount>=lmrMinMoves&&(!goodNoisy||!ttPv);
+            const int lmrMinMoves=(pvNode?tunable_value("LmrMinPvMoves",4):tunable_value("LmrMinMoves",3))+(rootNode?1:0);
+            const bool doLmr=depth>=tunable_value("LmrDepth",2)&&moveCount>=lmrMinMoves&&(!goodNoisy||!ttPv);
             if(doLmr){
-                const double base=capture?0.93:0.92;
-                const double divisor=capture?3.07:3.09;
+                const double base=capture?tunable_value("LmrCapBase",93)/100.0:tunable_value("LmrBase",92)/100.0;
+                const double divisor=capture?tunable_value("LmrCapDivisor",307)/100.0:tunable_value("LmrDivisor",309)/100.0;
                 int r=static_cast<int>(std::lround((base+
                     (std::log(static_cast<double>(moveCount))*std::log(static_cast<double>(std::max(1,depth))))/divisor)*1024.0));
-                r-=ttPv?1264:0;
-                r+=cutNode?1910:0;
-                r+=!improving?275:0;
-                r+=std::min(stackPvDistance[ply]*63,742);
-                r-=static_cast<int>((histScore/(quiet?3419:3257))*1024);
-                const int lmrFutilityMargin=101+depth*80+histScore/71;
-                r+=(staticEval+lmrFutilityMargin<=alpha)?966:0;
-                r+=(ply>0&&stackFailHighCount[ply-1]>2)?1088:0;
-                r-=complexity/6096;
+                r-=ttPv?tunable_value("LmrPvNode",1264):0;
+                r+=cutNode?tunable_value("LmrCutNode",1910):0;
+                r+=!improving?tunable_value("LmrNotImproving",275):0;
+                r+=std::min(stackPvDistance[ply]*tunable_value("LmrPvDistanceMult",63),tunable_value("LmrPvDistanceMax",742));
+                r-=static_cast<int>((histScore/(quiet?tunable_value("LmrQuietHistoryDiv",3419):tunable_value("LmrNoisyHistoryDiv",3257)))*1024);
+                const int lmrFutilityMargin=tunable_value("LmrFutileMargin",101)+depth*tunable_value("LmrFutileScale",80)+histScore/tunable_value("LmrFutileHistDivisor",71);
+                r+=(staticEval+lmrFutilityMargin<=alpha)?tunable_value("LmrFutile",966):0;
+                r+=(ply>0&&stackFailHighCount[ply-1]>2)?tunable_value("LmrCutoffCount",1088):0;
+                r-=complexity/tunable_value("LmrComplexityDivisor",6096);
                 reduction=std::max(0,r/1024);
                 reduction=std::min(reduction,std::max(0,depth-1));
             }
             const int reducedDepth=depth-reduction;
 
             // Calvin's quiet futility, history, and late-move pruning thresholds.
-            if(!pvNode&&!rootNode&&quiet&&!inCheck&&reducedDepth<=8){
-                const int fpMargin=96+reducedDepth*76+histScore/87-moveCount*3;
+            if(!pvNode&&!rootNode&&quiet&&!inCheck&&reducedDepth<=tunable_value("FpDepth",8)){
+                const int fpMargin=tunable_value("FpMargin",96)+reducedDepth*tunable_value("FpScale",76)+histScore/tunable_value("FpHistDivisor",87)-moveCount*tunable_value("FpMoveMultiplier",3);
                 if(staticEval+fpMargin<=alpha){skipQuietMoves=true;continue;}
             }
-            if(!rootNode&&quiet&&reducedDepth<=5&&histScore < -2366*depth-1007){skipQuietMoves=true;continue;}
-            if(!pvNode&&!rootNode&&quiet&&!inCheck&&depth<=8){
-                int threshold=(3+depth*39)/10;
-                if(improving||staticEval>=beta)threshold=(1+depth*87)/10;
+            if(!rootNode&&quiet&&reducedDepth<=tunable_value("HpMaxDepth",5)&&histScore < tunable_value("HpMargin",-2366)*depth+tunable_value("HpOffset",-1007)){skipQuietMoves=true;continue;}
+            if(!pvNode&&!rootNode&&quiet&&!inCheck&&depth<=tunable_value("LmpDepth",8)){
+                int threshold=(tunable_value("LmpBase",3)+depth*tunable_value("LmpScale",39))/10;
+                if(improving||staticEval>=beta)threshold=(tunable_value("LmpImprovingBase",1)+depth*tunable_value("LmpImprovingScale",87))/10;
                 if(moveCount>=threshold){skipQuietMoves=true;continue;}
             }
-            const int badNoisyMargin=staticEval+113*depth+383*moveCount/133;
-            if(!inCheck&&depth<6&&!goodNoisy&&badNoisyMargin<=alpha){
+            const int badNoisyMargin=staticEval+tunable_value("BnpScale",113)*depth+tunable_value("BnpOffset",383)*moveCount/tunable_value("BnpDivisor",133);
+            if(!inCheck&&depth<tunable_value("BnpDepth",6)&&!goodNoisy&&badNoisyMargin<=alpha){
                 if(std::abs(best)<=MATE_BOUND&&best<=badNoisyMargin)best=badNoisyMargin;
                 break;
             }
-            if(!pvNode&&!rootNode&&depth<=10&&moveCount>1&&!goodNoisy&&std::abs(best)<=MATE_BOUND){
-                const int seeThreshold=quiet?-43*depth:-26*depth*depth;
-                if(!see_ge(board,m,seeThreshold-histScore/128))continue;
+            if(!pvNode&&!rootNode&&depth<=tunable_value("SeeMaxDepth",10)&&moveCount>1&&!goodNoisy&&std::abs(best)<=MATE_BOUND){
+                const int seeThreshold=quiet?tunable_value("SeeQuietMargin",-43)*depth:tunable_value("SeeNoisyMargin",-26)*depth*depth;
+                if(!see_ge(board,m,seeThreshold-histScore/tunable_value("SeeHistoryDivisor",128)))continue;
             }
 
             // Singular extension / multi-extension / negative extension.
-            if(!rootNode&&!singularSearch&&m==ttMove&&ttHit&&te.bound!=BOUND_UPPER
-                    &&depth>=8&&te.depth>=depth-3){
-                const int ttScore=TranspositionTable::score_from_tt(te.score,ply);
-                const int singularBeta=std::max(-MATE+1,ttScore-depth*31/16);
-                const int singularDepth=(depth-1)/3;
+            if(!rootNode&&!singularSearch&&m==ttMove&&ttHit&&te.bound()!=BOUND_UPPER
+                    &&depth>=tunable_value("SeDepth",8)&&te.depth()>=depth-tunable_value("SeTtDepthMargin",3)){
+                const int ttScore=TranspositionTable::score_from_tt(te.score(),ply);
+                const int singularBeta=std::max(-MATE+1,ttScore-depth*tunable_value("SeBetaMargin",31)/16);
+                const int singularDepth=(depth-tunable_value("SeReductionOffset",1))/tunable_value("SeReductionDivisor",3);
                 stackExcludedMoves[ply]=m;
                 const int singularScore=search(singularDepth,ply,singularBeta-1,singularBeta,false,cutNode,allowNull);
                 stackExcludedMoves[ply]=Move{};
                 if(singularScore<singularBeta){
-                    extension=(!pvNode&&singularScore<singularBeta-19)?2:1;
+                    extension=(!pvNode&&singularScore<singularBeta-tunable_value("SeDoubleExtMargin",19))?2:1;
                 } else if(ttScore>=beta) extension=-3;
                 else if(cutNode) extension=-2;
                 else if(ttScore<=alpha) extension=-1;
@@ -1354,16 +1405,16 @@ private:
             if(doLmr){
                 score=-search(childDepth-reduction,ply+1,-alpha-1,-alpha,false,true,allowNull);
                 if(score>alpha&&reduction>0){
-                    const int deeper=(score>best+37+5*childDepth)?1:0;
+                    const int deeper=(score>best+tunable_value("LmrDeeperBase",37)+tunable_value("LmrDeeperScale",5)*childDepth)?1:0;
                     const int shallower=(score<best+childDepth)?1:0;
                     score=-search(childDepth+deeper-shallower,ply+1,-alpha-1,-alpha,false,!cutNode,allowNull);
                     if(quiet&&(score<=alpha||score>=beta)){
-                        const int cb=score>=beta?std::min(204*depth,1229):-std::min(205*depth,1067);
+                        const int cb=score>=beta?std::min(tunable_value("ContHistBonusScale",204)*depth,tunable_value("ContHistBonusMax",1229)):-std::min(tunable_value("ContHistMalusScale",205)*depth,tunable_value("ContHistMalusMax",1067));
                         for(int back:{1,2}){
                             const int at=ply-back;
                             if(at<0||!stackMoves[at]||stackPieceTypes[at]<0)continue;
                             auto& ch=continuationHistory[cont_index(side,stackPieceTypes[at],stackMoves[at].to(),movingType,m.to())];
-                            ch=static_cast<int16_t>(gravity_update(ch,cb,CONT_HIST_MAX));
+                            ch=static_cast<int16_t>(gravity_update(ch,cb,tunable_value("ContHistMaxScore",8003)));
                         }
                     }
                 }
@@ -1385,19 +1436,20 @@ private:
                 alpha=score;
                 if(rootNode){iterationBest=m;iterationBestScore=score;}
                 if(alpha>=beta){
+                    const int historyDepth=depth+(staticEval<=alpha?1:0)+(best>beta+tunable_value("BetaHistoryBonusMargin",53)?1:0);
                     if(quiet){
-                        update_quiet(m,ply,depth,true);
-                        for(Move bad:quietsTried)update_quiet(bad,ply,depth,false);
+                        update_quiet(m,ply,historyDepth,true);
+                        for(Move bad:quietsTried)update_quiet(bad,ply,historyDepth,false);
                     } else if(capture){
-                        update_capture(m,depth,true);
+                        update_capture(m,historyDepth,true);
                     }
-                    for(Move bad:capturesTried)update_capture(bad,depth,false);
+                    for(Move bad:capturesTried)update_capture(bad,historyDepth,false);
                     ++stackFailHighCount[ply];
                     break;
                 }
                 // Alpha raise reduction: after an alpha-improving move, slightly
                 // lower the remaining move-loop depth in Calvin's configured band.
-                if(depth>2&&depth<12&&std::abs(score)<=MATE_BOUND)--depth;
+                if(depth>tunable_value("AlphaReductionMinDepth",2)&&depth<tunable_value("AlphaReductionMaxDepth",12)&&std::abs(score)<=MATE_BOUND)--depth;
             }
             if(m!=bestMove){
                 if(capture&&captureTried<16){capturesTried.push_back(m);++captureTried;}
@@ -1424,10 +1476,11 @@ public:
         start = std::chrono::steady_clock::now();
         softTimeMs = limits.softTimeMs;
         hardTimeMs = limits.hardTimeMs;
-        nodeLimit = limits.nodeLimit;
-        hasHardDeadline = hardTimeMs >= 0 && !limits.infinite;
+        nodeLimit=limits.nodeLimit;
+        hardNodeLimit=limits.hardNodeLimit;
+        hasHardDeadline=hardTimeMs>=0&&!limits.infinite;
         if (hasHardDeadline) {
-            const int64_t hardBudget = std::max<int64_t>(1, hardTimeMs - 50);
+            const int64_t hardBudget = std::max<int64_t>(1, hardTimeMs - tunable_value("UciOverhead",50));
             hardDeadline = start + std::chrono::milliseconds(hardBudget);
         }
         nodes = 0;
@@ -1465,9 +1518,9 @@ public:
         int prevScore = 0;
         int completedDepth = 0;
         int alpha = -INF, beta = INF;
-        int window = 12, windowExpansions = 0;
-        const int maxDepth = std::clamp(limits.depth, 1, MAX_PLY);
-        for (int depth = 1; depth < maxDepth && !should_stop(); ++depth) {
+        int window=tunable_value("AspDeltaBase",12),windowExpansions=0,aspirationReduction=0;
+        const int maxDepth=std::clamp(limits.depth,1,MAX_PLY);
+        for(int depth=1;depth<maxDepth&&!should_stop();++depth){
             // Calvin checks node and soft-time limits between completed iterations.
             if (depth > 1 && ((nodeLimit > 0 && nodes >= nodeLimit) ||
                 (!limits.infinite && soft_limit_reached(depth, prevScore, best)))) break;
@@ -1477,22 +1530,19 @@ public:
             do {
                 iterationBest = Move{};
                 iterationBestScore = -INF;
-                score = search(depth, 0, alpha, beta, true, false, true);
+                score = search(std::max(1,depth-aspirationReduction),0,alpha,beta,true,false,true);
                 if (stop.load()) break;
-                if (depth > 4 && score <= alpha) {
-                    beta = (alpha + beta) / 2;
-                    alpha = std::max(-INF, alpha - window);
-                    window = window * 137 / 100;
-                    ++windowExpansions;
-                    continue;
+                if(depth>tunable_value("AspMinDepth",4)&&score<=alpha){
+                    beta=(alpha+beta)/2;alpha=std::max(-INF,alpha-window);
+                    window=window*tunable_value("AspAlphaWideningFactor",137)/100;
+                    ++windowExpansions;aspirationReduction=0;continue;
                 }
-                if (depth > 4 && score >= beta) {
-                    beta = std::min(INF, beta + window);
-                    window = window * 135 / 100;
-                    ++windowExpansions;
-                    continue;
+                if(depth>tunable_value("AspMinDepth",4)&&score>=beta){
+                    beta=std::min(INF,beta+window);
+                    window=window*tunable_value("AspBetaWideningFactor",135)/100;
+                    ++windowExpansions;aspirationReduction=std::min(tunable_value("AspMaxReduction",0),aspirationReduction+1);continue;
                 }
-                completed = true;
+                completed=true;
                 break;
             } while (!stop.load());
 
@@ -1500,11 +1550,11 @@ public:
                 // Java ThreadData has no previous best move/score during the first
                 // completed iteration. The native root-move fallback is only for
                 // safe bestmove output and must not count as stability evidence.
-                if (completedDepth > 0) {
-                    bestMoveStability = (best == iterationBest) ? bestMoveStability + 1 : 0;
-                    scoreStability = std::abs(score - prevScore) <= 10 ? scoreStability + 1 : 0;
+                if(completedDepth>0){
+                    bestMoveStability=(best==iterationBest)?bestMoveStability+1:0;
+                    scoreStability=std::abs(score-prevScore)<=10?scoreStability+1:0;
                 }
-                best = iterationBest;
+                best=iterationBest;
                 previousBest = best;
                 previousScore = score;
                 prevScore = score;
@@ -1519,11 +1569,11 @@ public:
                 completedDepth = depth;
                 if(mainThread) print_info(info);
 
-                if (depth > 4) {
-                    windowExpansions /= 2;
-                    window = 12 + (windowExpansions >= 4 ? 6 : 0);
-                    alpha = std::max(-INF, score - window);
-                    beta = std::min(INF, score + window);
+                if(depth>tunable_value("AspMinDepth",4)){
+                    windowExpansions/=2;
+                    const bool tooManyExpansions=windowExpansions>=tunable_value("AspDeltaMinExpansions",4);
+                    window=tunable_value("AspDeltaBase",12)+tunable_value("AspDeltaScale",6)*(tooManyExpansions?1:0);
+                    alpha=std::max(-INF,score-window);beta=std::min(INF,score+window);
                 }
             }
             if (stop.load() || !completed) break;
@@ -1537,10 +1587,212 @@ public:
         return result;
     }
     static std::mutex& output_mutex(){static std::mutex m;return m;}
-    void print_info(const SearchInfo& i){std::lock_guard<std::mutex> lock(output_mutex());std::cout<<"info depth "<<i.depth<<" seldepth "<<i.seldepth<<" score ";if(std::abs(i.score)>MATE_BOUND){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}else std::cout<<"cp "<<i.score;std::cout<<" nodes "<<i.nodes<<" nps "<<(i.time>0?i.nodes*1000/i.time:0)<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";for(Move m:i.pv)std::cout<<' '<<move_to_uci(m);std::cout<<std::endl;}
+    void print_info(const SearchInfo& i){if(!UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))return;std::lock_guard<std::mutex> lock(output_mutex());std::cout<<"info depth "<<i.depth<<" seldepth "<<i.seldepth<<" score ";if(std::abs(i.score)>MATE_BOUND){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}else std::cout<<"cp "<<i.score;std::cout<<" nodes "<<i.nodes<<" nps "<<(i.time>0?i.nodes*1000/i.time:0)<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";for(Move m:i.pv)std::cout<<' '<<move_to_uci(m);std::cout<<std::endl;}
 };
 
 std::mutex& output_mutex() { static std::mutex m; return m; }
+
+struct TrainingWorker {
+    Board board;
+    TranspositionTable tt;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> pondering{false};
+    std::unique_ptr<Searcher> searcher;
+    TrainingWorker(){tt.resize(64);searcher=std::make_unique<Searcher>(board,tt,stop,pondering);}
+};
+
+struct NativeTunable { const char* name; int value,min,max,step; int defaultValue=value; };
+static std::array<NativeTunable,129> NATIVE_TUNABLES = {{
+        {"AspMinDepth",4,0,8,1},
+        {"AspDeltaBase",12,0,20,5},
+        {"AspDeltaScale",6,0,25,5},
+        {"AspDeltaMinExpansions",4,0,8,1},
+        {"AspAlphaWideningFactor",137,110,200,10},
+        {"AspBetaWideningFactor",135,110,200,10},
+        {"AspMaxReduction",0,0,5,1},
+        {"NmpDepth",0,0,6,1},
+        {"NmpBase",3,0,6,1},
+        {"NmpDivisor",2,1,4,1},
+        {"NmpEvalScale",204,0,400,25},
+        {"NmpEvalMaxReduction",4,2,5,1},
+        {"FpDepth",8,0,8,1},
+        {"FpMargin",96,0,500,25},
+        {"FpScale",76,0,100,5},
+        {"FpHistDivisor",87,1,1000,25},
+        {"FpMoveMultiplier",3,0,10,1},
+        {"SeeMaxDepth",10,6,12,1},
+        {"SeeQuietMargin",-43,-250,-10,25},
+        {"SeeNoisyMargin",-26,-250,-10,25},
+        {"SeeNoisyOffset",-2,-100,200,50},
+        {"SeeNoisyDivisor",4,2,6,1},
+        {"SeeQsNoisyOffset",20,-100,200,50},
+        {"SeeQsNoisyDivisor",5,2,6,1},
+        {"SeeHistoryDivisor",128,50,250,25},
+        {"QsFpMargin",116,0,250,10},
+        {"QsSeeThreshold",-42,-300,300,100},
+        {"RfpDepth",9,0,12,1},
+        {"RfpMargin",64,0,150,25},
+        {"RfpImprovingMargin",60,0,150,25},
+        {"RfpNotImprovingMargin",-2,-50,0,10},
+        {"RfpWorseningMargin",13,0,100,15},
+        {"RfpNotWorseningMargin",-1,-50,0,10},
+        {"RfpParentPvMargin",16,0,75,20},
+        {"RfpNotParentPvMargin",-4,-50,0,10},
+        {"LmrDepth",2,0,8,1},
+        {"LmrBase",92,50,100,5},
+        {"LmrDivisor",309,200,400,10},
+        {"LmrCapBase",93,50,100,5},
+        {"LmrCapDivisor",307,200,400,10},
+        {"LmrMinMoves",3,2,5,1},
+        {"LmrMinPvMoves",4,2,5,1},
+        {"LmrPvNode",1264,0,2048,150},
+        {"LmrPvDistanceMult",63,0,256,64},
+        {"LmrPvDistanceMax",742,0,2048,256},
+        {"LmrCutNode",1910,0,3072,150},
+        {"LmrNotImproving",275,0,2048,150},
+        {"LmrFutile",966,0,2048,150},
+        {"LmrCutoffCount",1088,0,2048,150},
+        {"LmrQuietHistoryDiv",3419,1536,6144,1000},
+        {"LmrNoisyHistoryDiv",3257,1536,6144,1000},
+        {"LmrFutileMargin",101,0,500,25},
+        {"LmrFutileScale",80,0,100,5},
+        {"LmrFutileHistDivisor",71,1,1000,25},
+        {"LmrComplexityDivisor",6096,1536,8192,512},
+        {"LmrDeeperBase",37,20,100,10},
+        {"LmrDeeperScale",5,3,12,1},
+        {"LmpDepth",8,0,16,1},
+        {"LmpBase",3,0,50,10},
+        {"LmpScale",39,10,80,10},
+        {"LmpImprovingBase",1,0,50,10},
+        {"LmpImprovingScale",87,10,100,10},
+        {"IirDepth",4,0,8,1},
+        {"DpMargin",108,0,250,10},
+        {"RazorDepth",4,0,8,1},
+        {"RazorMargin",473,0,600,10},
+        {"HpMaxDepth",5,0,10,1},
+        {"HpMargin",-2366,-4000,-100,50},
+        {"HpOffset",-1007,-3000,0,50},
+        {"BnpDepth",6,0,8,1},
+        {"BnpOffset",383,280,480,25},
+        {"BnpScale",113,50,300,25},
+        {"BnpDivisor",133,80,200,25},
+        {"CorrPawnWeight",99,0,200,20},
+        {"CorrNonPawnWeight",100,0,200,20},
+        {"CorrCounterWeight",96,0,200,20},
+        {"SeDepth",8,0,10,1},
+        {"SeTtDepthMargin",3,2,6,1},
+        {"SeBetaMargin",31,12,40,4},
+        {"SeReductionOffset",1,0,3,1},
+        {"SeReductionDivisor",3,1,4,1},
+        {"SeDoubleExtMargin",19,0,32,5},
+        {"TtExtDepth",6,0,12,1},
+        {"HindsightExtensionLimit",3,2,5,1},
+        {"HindsightEvalDiff",2,-100,100,20},
+        {"AlphaReductionMinDepth",2,0,6,1},
+        {"AlphaReductionMaxDepth",12,8,16,1},
+        {"DynamicPolicyMult",10,0,20,2},
+        {"DynamicPolicyMin",-93,-100,0,25},
+        {"DynamicPolicyMax",199,75,200,25},
+        {"BetaHistoryBonusMargin",53,0,100,10},
+        {"GoodQuietThreshold",-217,-2048,2048,256},
+        {"QuietHistBonusMax",1202,100,2000,100},
+        {"QuietHistBonusScale",207,50,400,25},
+        {"QuietHistMalusMax",1255,100,2000,100},
+        {"QuietHistMalusScale",200,50,400,25},
+        {"QuietHistMaxScore",8033,1000,12000,100},
+        {"CaptHistBonusMax",1250,100,2000,100},
+        {"CaptHistBonusScale",192,50,400,25},
+        {"CaptHistMalusMax",1185,100,2000,100},
+        {"CaptHistMalusScale",211,50,400,25},
+        {"CaptHistMaxScore",8488,1000,12000,100},
+        {"ContHistBonusMax",1229,100,2000,100},
+        {"ContHistBonusScale",204,50,400,25},
+        {"ContHistMalusMax",1067,100,2000,100},
+        {"ContHistMalusScale",205,50,400,25},
+        {"ContHistMaxScore",8003,1000,12000,100},
+        {"SeeValuePawn",102,0,200,10},
+        {"SeeValueKnight",320,0,500,10},
+        {"SeeValueBishop",338,0,500,10},
+        {"SeeValueRook",493,0,1000,10},
+        {"SeeValueQueen",906,0,1500,10},
+        {"TimeFactor",6,3,10,1},
+        {"IncrementFactor",80,50,100,5},
+        {"SoftTimeFactor",66,50,70,10},
+        {"HardTimeFactor",199,150,250,10},
+        {"SoftTimeScaleMin",12,10,25,2},
+        {"SoftTimeScaleMax",245,100,250,50},
+        {"UciOverhead",50,0,1000,50},
+        {"NodeTmMinDepth",5,0,10,1},
+        {"NodeTmBase",170,100,200,10},
+        {"NodeTmScale",151,100,200,10},
+        {"ComplexityTmMinDepth",4,0,10,1},
+        {"ComplexityTmDiffBase",80,50,100,10},
+        {"ComplexityTmScaleBase",70,50,100,10},
+        {"ComplexityTmScaleMax",200,100,300,10},
+        {"ComplexityTmScaleDivisor",400,300,500,10},
+        {"BmStabilityMinDepth",0,0,10,1},
+        {"ScoreStabilityMinDepth",0,0,10,1}
+}};
+static std::string lower_ascii(std::string s){std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return s;}
+static NativeTunable* find_tunable(const std::string& name){
+    static const auto index=[](){std::unordered_map<std::string,NativeTunable*> map;map.reserve(NATIVE_TUNABLES.size());for(auto& t:NATIVE_TUNABLES)map.emplace(t.name,&t);return map;}();
+    const auto it=index.find(name);return it==index.end()?nullptr:it->second;
+}
+int tunable_value(const char* name,int fallback){const auto* t=find_tunable(name);return t?t->value:fallback;}
+int see_value(int type){static const char* names[6]={"SeeValuePawn","SeeValueKnight","SeeValueBishop","SeeValueRook","SeeValueQueen",nullptr};static const int defaults[6]={102,320,338,493,906,0};return type>=0&&type<5?tunable_value(names[type],defaults[type]):0;}
+
+static const std::array<const char*,50> CALVIN_BENCH_FENS = {{
+    "r3k2r/2pb1ppp/2pp1q2/p7/1nP1B3/1P2P3/P2N1PPP/R2QK2R w KQkq a6 0 14",
+    "4rrk1/2p1b1p1/p1p3q1/4p3/2P2n1p/1P1NR2P/PB3PP1/3R1QK1 b - - 2 24",
+    "r3qbrk/6p1/2b2pPp/p3pP1Q/PpPpP2P/3P1B2/2PB3K/R5R1 w - - 16 42",
+    "6k1/1R3p2/6p1/2Bp3p/3P2q1/P7/1P2rQ1K/5R2 b - - 4 44",
+    "8/8/1p2k1p1/3p3p/1p1P1P1P/1P2PK2/8/8 w - - 3 54",
+    "7r/2p3k1/1p1p1qp1/1P1Bp3/p1P2r1P/P7/4R3/Q4RK1 w - - 0 36",
+    "r1bq1rk1/pp2b1pp/n1pp1n2/3P1p2/2P1p3/2N1P2N/PP2BPPP/R1BQ1RK1 b - - 2 10",
+    "3r3k/2r4p/1p1b3q/p4P2/P2Pp3/1B2P3/3BQ1RP/6K1 w - - 3 87",
+    "2r4r/1p4k1/1Pnp4/3Qb1pq/8/4BpPp/5P2/2RR1BK1 w - - 0 42",
+    "4q1bk/6b1/7p/p1p4p/PNPpP2P/KN4P1/3Q4/4R3 b - - 0 37",
+    "2q3r1/1r2pk2/pp3pp1/2pP3p/P1Pb1BbP/1P4Q1/R3NPP1/4R1K1 w - - 2 34",
+    "1r2r2k/1b4q1/pp5p/2pPp1p1/P3Pn2/1P1B1Q1P/2R3P1/4BR1K b - - 1 37",
+    "r3kbbr/pp1n1p1P/3ppnp1/q5N1/1P1pP3/P1N1B3/2P1QP2/R3KB1R b KQkq b3 0 17",
+    "8/6pk/2b1Rp2/3r4/1R1B2PP/P5K1/8/2r5 b - - 16 42",
+    "1r4k1/4ppb1/2n1b1qp/pB4p1/1n1BP1P1/7P/2PNQPK1/3RN3 w - - 8 29",
+    "8/p2B4/PkP5/4p1pK/4Pb1p/5P2/8/8 w - - 29 68",
+    "3r4/ppq1ppkp/4bnp1/2pN4/2P1P3/1P4P1/PQ3PBP/R4K2 b - - 2 20",
+    "5rr1/4n2k/4q2P/P1P2n2/3B1p2/4pP2/2N1P3/1RR1K2Q w - - 1 49",
+    "1r5k/2pq2p1/3p3p/p1pP4/4QP2/PP1R3P/6PK/8 w - - 1 51",
+    "q5k1/5ppp/1r3bn1/1B6/P1N2P2/BQ2P1P1/5K1P/8 b - - 2 34",
+    "r1b2k1r/5n2/p4q2/1ppn1Pp1/3pp1p1/NP2P3/P1PPBK2/1RQN2R1 w - - 0 22",
+    "r1bqk2r/pppp1ppp/5n2/4b3/4P3/P1N5/1PP2PPP/R1BQKB1R w KQkq - 0 5",
+    "r1bqr1k1/pp1p1ppp/2p5/8/3N1Q2/P2BB3/1PP2PPP/R3K2n b Q - 1 12",
+    "r1bq2k1/p4r1p/1pp2pp1/3p4/1P1B3Q/P2B1N2/2P3PP/4R1K1 b - - 2 19",
+    "r4qk1/6r1/1p4p1/2ppBbN1/1p5Q/P7/2P3PP/5RK1 w - - 2 25",
+    "r7/6k1/1p6/2pp1p2/7Q/8/p1P2K1P/8 w - - 0 32",
+    "r3k2r/ppp1pp1p/2nqb1pn/3p4/4P3/2PP4/PP1NBPPP/R2QK1NR w KQkq - 1 5",
+    "3r1rk1/1pp1pn1p/p1n1q1p1/3p4/Q3P3/2P5/PP1NBPPP/4RRK1 w - - 0 12",
+    "5rk1/1pp1pn1p/p3Brp1/8/1n6/5N2/PP3PPP/2R2RK1 w - - 2 20",
+    "8/1p2pk1p/p1p1r1p1/3n4/8/5R2/PP3PPP/4R1K1 b - - 3 27",
+    "8/4pk2/1p1r2p1/p1p4p/Pn5P/3R4/1P3PP1/4RK2 w - - 1 33",
+    "8/5k2/1pnrp1p1/p1p4p/P6P/4R1PK/1P3P2/4R3 b - - 1 38",
+    "8/8/1p1kp1p1/p1pr1n1p/P6P/1R4P1/1P3PK1/1R6 b - - 15 45",
+    "8/8/1p1k2p1/p1prp2p/P2n3P/6P1/1P1R1PK1/4R3 b - - 5 49",
+    "8/8/1p4p1/p1p2k1p/P2npP1P/4K1P1/1P6/3R4 w - - 6 54",
+    "8/8/1p4p1/p1p2k1p/P2n1P1P/4K1P1/1P6/6R1 b - - 6 59",
+    "8/5k2/1p4p1/p1pK3p/P2n1P1P/6P1/1P6/4R3 b - - 14 63",
+    "8/1R6/1p1K1kp1/p6p/P1p2P1P/6P1/1Pn5/8 w - - 0 67",
+    "1rb1rn1k/p3q1bp/2p3p1/2p1p3/2P1P2N/PP1RQNP1/1B3P2/4R1K1 b - - 4 23",
+    "4rrk1/pp1n1pp1/q5p1/P1pP4/2n3P1/7P/1P3PB1/R1BQ1RK1 w - - 3 22",
+    "r2qr1k1/pb1nbppp/1pn1p3/2ppP3/3P4/2PB1NN1/PP3PPP/R1BQR1K1 w - - 4 12",
+    "2r2k2/8/4P1R1/1p6/8/P4K1N/7b/2B5 b - - 0 55",
+    "6k1/5pp1/8/2bKP2P/2P5/p4PNb/B7/8 b - - 1 44",
+    "2rqr1k1/1p3p1p/p2p2p1/P1nPb3/2B1P3/5P2/1PQ2NPP/R1R4K w - - 3 25",
+    "r1b2rk1/p1q1ppbp/6p1/2Q5/8/4BP2/PPP3PP/2KR1B1R b - - 2 14",
+    "6r1/5k2/p1b1r2p/1pB1p1p1/1Pp3PP/2P1R1K1/2P2P2/3R4 w - - 1 36",
+    "rnbqkb1r/pppppppp/5n2/8/2PP4/8/PP2PPPP/RNBQKBNR b KQkq c3 0 2",
+    "2rr2k1/1p4bp/p1q1p1p1/4Pp1n/2PB4/1PN3P1/P3Q2P/2RR2K1 w - f6 0 20",
+    "3br1k1/p1pn3p/1p3n2/5pNq/2P1p3/1PN3PP/P2Q1PB1/4R1K1 w - - 0 23",
+    "2r2b2/5p2/5k2/p1r1pP2/P2pB3/1P3P2/K1P3R1/7R w - - 23 93"
+}};
 
 class UCIEngine {
     Board board;
@@ -1550,6 +1802,7 @@ class UCIEngine {
     std::atomic<bool> stop{false};
     std::atomic<bool> pondering{false};
     bool ponderEnabled=false;
+    bool prettyEnabled=false;
     std::vector<std::unique_ptr<Board>> threadBoards;
     std::vector<std::unique_ptr<Searcher>> searchers;
     std::thread worker;
@@ -1591,8 +1844,8 @@ class UCIEngine {
             Board child=board;
             Undo undo=child.do_move(selected.best);
             TTEntry ponderEntry{};
-            if(tt.probe(child.key,ponderEntry) && ponderEntry.move) {
-                Move ponderMove{}; ponderMove.v=ponderEntry.move;
+            if(tt.probe(child.key,ponderEntry) && ponderEntry.move()) {
+                Move ponderMove{}; ponderMove.v=ponderEntry.move();
                 const auto legal=generate_legal(child);
                 if(std::find(legal.begin(),legal.end(),ponderMove)!=legal.end())
                     std::cout<<" ponder "<<move_to_uci(ponderMove);
@@ -1602,12 +1855,27 @@ class UCIEngine {
         std::cout<<std::endl;
     }
     static std::vector<std::string> split(const std::string& s){std::istringstream in(s);std::vector<std::string> v;std::string x;while(in>>x)v.push_back(x);return v;}
-    void set_position(const std::vector<std::string>& t){finish_search();if(t.size()<2)return;size_t i=1;if(t[i]=="startpos"){board.set_startpos();++i;}else if(t[i]=="fen"){++i;std::string fen;int n=0;while(i<t.size()&&t[i]!="moves"&&n<6){if(n)fen+=' ';fen+=t[i++];++n;}if(!board.set_fen(fen)){std::cout<<"info string error: invalid FEN"<<std::endl;board.set_startpos();}}else return;
-        if(i<t.size()&&t[i]=="moves"){++i;for(;i<t.size();++i){auto moves=generate_legal(board);std::string u=t[i];auto it=std::find_if(moves.begin(),moves.end(),[&](Move m){return move_to_uci(m)==u;});if(it==moves.end()){std::cout<<"info string illegal move in position: "<<u<<std::endl;break;}board.do_move(*it);}}
+    void set_position(const std::vector<std::string>& t){
+        finish_search();if(t.size()<2)return;size_t i=1;
+        if(t[i]=="startpos"){board.set_startpos();++i;}
+        else if(t[i]=="fen"){
+            ++i;std::string fen;int n=0;while(i<t.size()&&t[i]!="moves"&&n<6){if(n)fen+=' ';fen+=t[i++];++n;}
+            Board candidate;if(!candidate.set_fen(fen)){std::cout<<"info string error: invalid FEN"<<std::endl;return;}board=std::move(candidate);
+        } else return;
+        if(i<t.size()&&t[i]=="moves"){++i;for(;i<t.size();++i){auto moves=generate_legal(board);const std::string u=t[i];auto it=std::find_if(moves.begin(),moves.end(),[&](Move m){return move_to_uci(m)==u;});if(it==moves.end()){std::cout<<"info string illegal move in position: "<<u<<std::endl;break;}board.do_move(*it);}}
     }
     int parse_int(const std::vector<std::string>& t,size_t& i,int fallback=0){if(i+1<t.size()){try{return std::stoi(t[++i]);}catch(...){}}return fallback;}
+    void run_perft_divide(int depth){
+        depth=std::clamp(depth,1,10);
+        auto moves=generate_legal(board);
+        std::sort(moves.begin(),moves.end(),[](Move a,Move b){return move_to_uci(a)<move_to_uci(b);});
+        uint64_t total=0;
+        for(Move m:moves){Undo undo=board.do_move(m);uint64_t count=depth==1?generate_legal(board).size():perft(board,depth-1);board.undo_move(undo);total+=count;std::cout<<move_to_uci(m)<<": "<<count<<std::endl;}
+        std::cout<<"Nodes searched: "<<total<<std::endl;
+    }
     void go(const std::vector<std::string>& t) {
         finish_search();
+        for(size_t i=1;i+1<t.size();++i)if(t[i]=="perft"){try{run_perft_divide(std::stoi(t[i+1]));}catch(...){std::cout<<"info string invalid perft depth"<<std::endl;}return;}
         SearchLimits lim;
         int64_t wtime = -1, btime = -1, winc = 0, binc = 0;
         bool hasClocks = false;
@@ -1643,23 +1911,135 @@ class UCIEngine {
             // this keeps the native clock allocation aligned with Calvin Java.
             if (remaining <= 0) remaining = 1000;
             increment = std::max<int64_t>(0, increment);
-            const int64_t base = remaining * 6 / 100 + increment * 80 / 100;
-            lim.softTimeMs = std::max<int64_t>(1, base * 66 / 100);
-            lim.hardTimeMs = std::max<int64_t>(1, base * 199 / 100);
+            const int64_t base = remaining * tunable_value("TimeFactor",6) / 100 + increment * tunable_value("IncrementFactor",80) / 100;
+            lim.softTimeMs = std::max<int64_t>(1, base * tunable_value("SoftTimeFactor",66) / 100);
+            lim.hardTimeMs = std::max<int64_t>(1, base * tunable_value("HardTimeFactor",199) / 100);
         }
         pondering.store(ponderCommand, std::memory_order_relaxed);
         stop.store(false,std::memory_order_relaxed);
         worker = std::thread([this, lim]() { run_parallel(lim); });
     }
-    void set_option(const std::vector<std::string>& t){std::string name;std::string value;bool inValue=false;for(size_t i=2;i<t.size();++i){if(t[i]=="name")continue;if(t[i]=="value"){inValue=true;continue;}if(inValue){if(!value.empty())value+=' ';value+=t[i];}else{if(!name.empty())name+=' ';name+=t[i];}}
-        std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
-        if(name=="hash"){try{hashMb=std::clamp(std::stoi(value),1,1024);tt.resize(hashMb);rebuild_searchers();}catch(...){}}
-        else if(name=="threads"){try{threads=std::clamp(std::stoi(value),1,512);rebuild_searchers();}catch(...){}}
-        else if(name=="uci_chess960"){UCI_CHESS960=(value=="true"||value=="1");}
-        else if(name=="ponder"){ponderEnabled=(value=="true"||value=="1");}
+    static std::string trim_copy(std::string value){
+        const size_t first=value.find_first_not_of(" \t\r");if(first==std::string::npos)return {};
+        const size_t last=value.find_last_not_of(" \t\r");return value.substr(first,last-first+1);
     }
+    static std::string score_training_line(TrainingWorker& worker,const std::string& line,int softNodes,int hardNodes){
+        const size_t a=line.find('|');const size_t b=a==std::string::npos?a:line.find('|',a+1);
+        if(a==std::string::npos||b==std::string::npos)throw std::runtime_error("malformed training-data row");
+        const std::string fen=trim_copy(line.substr(0,a));
+        const int originalScore=std::stoi(trim_copy(line.substr(a+1,b-a-1)));
+        const std::string result=trim_copy(line.substr(b+1));
+        const bool badOriginal=std::abs(originalScore)>=10000
+            ||(originalScore>=1000&&lower_ascii(result)=="0.0")
+            ||(originalScore<=-1000&&lower_ascii(result)=="1.0");
+        if(badOriginal)return {};
+        if(!worker.board.set_fen(fen))throw std::runtime_error("invalid FEN in training-data row");
+        if(worker.board.in_check())return {};
+        worker.stop.store(false,std::memory_order_relaxed);
+        worker.pondering.store(false,std::memory_order_relaxed);
+        SearchLimits limits;limits.softTimeMs=30000;limits.hardTimeMs=30000;
+        limits.nodeLimit=static_cast<uint64_t>(std::max(1,softNodes));
+        limits.hardNodeLimit=static_cast<uint64_t>(std::max(1,hardNodes));
+        const NativeSearchResult searched=worker.searcher->run(limits,true);
+        if(!searched.best)return {};
+        // Match Java's Board.pieceAt(bestMove.to()) capture filter.
+        if(worker.board.sq[searched.best.to()]!=0)return {};
+        int score=searched.score;
+        if(std::abs(score)>MATE_BOUND||std::abs(score)>=10000)return {};
+        const bool badResult=(score>=1000&&lower_ascii(result)=="0.0")
+            ||(score<=-1000&&lower_ascii(result)=="1.0");
+        if(badResult)return {};
+        if(!worker.board.white_to_move)score=-score;
+        return fen+" | "+std::to_string(score)+" | "+result;
+    }
+    void run_scoredata(const std::vector<std::string>& args){
+        std::string inputPath,outputPath;int softNodes=5000,hardNodes=100000,resume=0;
+        for(size_t i=1;i+1<args.size();++i){
+            if(args[i]=="input")inputPath=args[++i];
+            else if(args[i]=="output")outputPath=args[++i];
+            else if(args[i]=="soft"){try{softNodes=std::stoi(args[++i]);}catch(...){}}
+            else if(args[i]=="hard"){try{hardNodes=std::stoi(args[++i]);}catch(...){}}
+            else if(args[i]=="resume"){try{resume=std::stoi(args[++i]);}catch(...){}}
+        }
+        if(inputPath.empty()||outputPath.empty()){std::cout<<"info error scoredata requires input and output paths"<<std::endl;return;}
+        std::ifstream input(inputPath);if(!input){std::cout<<"info error input file "<<inputPath<<" does not exist"<<std::endl;return;}
+        std::ofstream output(outputPath,std::ios::app);if(!output){std::cout<<"info error cannot open output file "<<outputPath<<std::endl;return;}
+        std::cout<<"info string scoring training data from "<<inputPath<<" to "<<outputPath<<", soft limit "<<softNodes<<", hard limit "<<hardNodes<<", resume offset "<<resume<<std::endl;
+        constexpr size_t THREAD_COUNT=20,BATCH_SIZE=THREAD_COUNT*500;
+        std::vector<int> savedTunables;savedTunables.reserve(NATIVE_TUNABLES.size());
+        for(auto& tunable:NATIVE_TUNABLES){savedTunables.push_back(tunable.value);tunable.value=tunable.defaultValue;}
+        auto restoreTunables=[&](){for(size_t i=0;i<NATIVE_TUNABLES.size();++i)NATIVE_TUNABLES[i].value=savedTunables[i];};
+        std::vector<std::unique_ptr<TrainingWorker>> workers;workers.reserve(THREAD_COUNT);
+        for(size_t i=0;i<THREAD_COUNT;++i)workers.push_back(std::make_unique<TrainingWorker>());
+        const bool previousOutput=UCI_OUTPUT_ENABLED.exchange(false,std::memory_order_relaxed);
+        std::vector<std::string> batch;batch.reserve(BATCH_SIZE);std::string line;
+        uint64_t count=0,scored=0,excluded=0;
+        auto processBatch=[&](){
+            std::vector<std::vector<std::string>> partitions(THREAD_COUNT);
+            const size_t partitionSize=batch.size()/THREAD_COUNT;
+            std::vector<std::thread> tasks;tasks.reserve(THREAD_COUNT);
+            std::atomic<bool> failed{false};std::mutex errorMutex;std::string error;
+            for(size_t i=0;i<THREAD_COUNT;++i){
+                const size_t begin=i*partitionSize,end=(i+1==THREAD_COUNT)?batch.size():(i+1)*partitionSize;
+                tasks.emplace_back([&,i,begin,end]{
+                    try{for(size_t j=begin;j<end;++j){std::string row=score_training_line(*workers[i],batch[j],softNodes,hardNodes);if(!row.empty())partitions[i].push_back(std::move(row));}}
+                    catch(const std::exception& e){failed.store(true,std::memory_order_relaxed);std::lock_guard<std::mutex> lock(errorMutex);if(error.empty())error=e.what();}
+                });
+            }
+            for(auto& task:tasks)if(task.joinable())task.join();
+            if(failed.load(std::memory_order_relaxed))throw std::runtime_error("scoredata batch failed: "+error);
+            size_t kept=0;for(const auto& part:partitions)kept+=part.size();
+            for(const auto& part:partitions)for(const auto& row:part)output<<row<<'\n';
+            output.flush();scored+=kept;excluded+=batch.size()-kept;
+            for(auto& worker:workers)worker->searcher->clear_history();
+            batch.clear();
+            std::cout<<"info string scoredata processed "<<count<<" scored "<<scored<<" excluded "<<excluded<<std::endl;
+        };
+        try{
+            while(std::getline(input,line)){
+                if(count++<static_cast<uint64_t>(std::max(0,resume)))continue;
+                batch.push_back(line);
+                if(batch.size()==BATCH_SIZE)processBatch();
+            }
+            // The Java scorer only processes full 10,000-line batches; preserve
+            // that input behavior rather than silently changing its resume/batch semantics.
+        }catch(const std::exception& e){restoreTunables();UCI_OUTPUT_ENABLED.store(previousOutput,std::memory_order_relaxed);std::cout<<"info error "<<e.what()<<std::endl;return;}
+        restoreTunables();
+        UCI_OUTPUT_ENABLED.store(previousOutput,std::memory_order_relaxed);
+        std::cout<<"info string score data complete"<<std::endl;
+    }
+    void set_option(const std::vector<std::string>& t){
+        std::string name,value;bool inValue=false;
+        for(size_t i=2;i<t.size();++i){if(t[i]=="name")continue;if(t[i]=="value"){inValue=true;continue;}if(inValue){if(!value.empty())value+=' ';value+=t[i];}else{if(!name.empty())name+=' ';name+=t[i];}}
+        const std::string normalized=lower_ascii(name);
+        if(normalized=="hash"){try{int n=std::stoi(value);if(n<1||n>1024){std::cout<<"info string hash size out of range"<<std::endl;return;}hashMb=n;tt.resize(hashMb);rebuild_searchers();std::cout<<"info string Hash "<<hashMb<<std::endl;}catch(...){}}
+        else if(normalized=="threads"){try{int n=std::stoi(value);if(n<1||n>512){std::cout<<"info string thread count out of range"<<std::endl;return;}threads=n;rebuild_searchers();std::cout<<"info string Threads "<<threads<<std::endl;}catch(...){}}
+        else if(normalized=="uci_chess960"){UCI_CHESS960=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string UCI_Chess960 "<<(UCI_CHESS960?"true":"false")<<std::endl;}
+        else if(normalized=="ponder"){ponderEnabled=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string Ponder "<<(ponderEnabled?"true":"false")<<std::endl;}
+        else if(normalized=="pretty"){prettyEnabled=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
+        else if(auto* tunable=find_tunable(name)){
+            try{int n=std::stoi(value);if(n<tunable->min||n>tunable->max){std::cout<<"info string value "<<n<<" is out of range for option "<<name<<std::endl;return;}tunable->value=n;std::cout<<"info string "<<name<<" "<<n<<std::endl;}
+            catch(...){std::cout<<"info string invalid value for option "<<name<<std::endl;}
+        } else std::cout<<"info string no option found with name "<<name<<std::endl;
+    }
+    void print_display(){
+        for(int rank=7;rank>=0;--rank){std::cout<<" +---+---+---+---+---+---+---+---+\n";for(int file=0;file<8;++file){int pc=board.sq[square(file,rank)];char c=' ';if(pc){static const char letters[]=" PNBRQK";c=letters[type_of(pc)+1];if(colour_of(pc)==BLACK)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));}std::cout<<" | "<<c;}std::cout<<" | "<<(rank+1)<<"\n";}
+        std::cout<<" +---+---+---+---+---+---+---+---+\n   a   b   c   d   e   f   g   h\n\n"<<(board.white_to_move?"White":"Black")<<" to move\n";
+    }
+    void print_threats(){
+        const int side=board.white_to_move?BLACK:WHITE;uint64_t mask=0;
+        for(int sqr=0;sqr<64;++sqr)if(board.attacked(sqr,side))mask|=1ULL<<sqr;
+        for(int rank=7;rank>=0;--rank){std::cout<<" +---+---+---+---+---+---+---+---+\n";for(int file=0;file<8;++file)std::cout<<" | "<<((mask&(1ULL<<square(file,rank)))?'1':' ');std::cout<<" | "<<(rank+1)<<"\n";}
+        std::cout<<" +---+---+---+---+---+---+---+---+\n   a   b   c   d   e   f   g   h\n\n";
+    }
+    void print_params(){
+        std::vector<const NativeTunable*> sorted;for(const auto& t:NATIVE_TUNABLES)sorted.push_back(&t);
+        std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});
+        for(const auto* t:sorted){double step=std::max(0.5,std::round((t->max-t->min)/20.0));std::cout<<t->name<<", int, "<<t->value<<", "<<t->min<<", "<<t->max<<", "<<std::fixed<<std::setprecision(1)<<step<<", 0.002"<<std::defaultfloat<<std::endl;}
+    }
+
     void command(const std::string& line){auto t=split(line);if(t.empty())return;const std::string& c=t[0];
-        if(c=="uci"){std::cout<<"id name Calvin 6.2.0 C++ Native Port"<<std::endl;std::cout<<"id author Native C++ port contributors"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"uciok"<<std::endl;}
+        if(c=="uci"){std::cout<<"id name Calvin"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;std::cout<<"uciok"<<std::endl;}
         else if(c=="isready")std::cout<<"readyok"<<std::endl;
         else if(c=="ucinewgame"){finish_search();pondering.store(false,std::memory_order_relaxed);board.set_startpos();for(auto& s:searchers)s->clear_history();}
         else if(c=="position")set_position(t);
@@ -1668,23 +2048,74 @@ class UCIEngine {
         else if(c=="ponderhit")pondering.store(false,std::memory_order_relaxed);
         else if(c=="setoption") {finish_search();set_option(t);}
         else if(c=="quit"){finish_search();quit=true;}
-        else if(c=="perft"&&t.size()>1){finish_search();int d=std::clamp(std::stoi(t[1]),0,10);auto ms=std::chrono::steady_clock::now();uint64_t n=perft(board,d);auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-ms).count();std::cout<<"info string perft depth "<<d<<" nodes "<<n<<" time "<<elapsed<<" ms"<<std::endl;}
-        else if(c=="d"){finish_search();std::cout<<"info string "<<board.fen()<<std::endl;}
-        else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<"info string NNUE eval "<<evaluate(board,a)<<" cp"<<std::endl;}
+        else if(c=="perft"&&t.size()>1){finish_search();try{run_perft_divide(std::stoi(t[1]));}catch(...){std::cout<<"info string invalid perft depth"<<std::endl;}}
+        else if(c=="d"||c=="display"){finish_search();print_display();}
+        else if(c=="fen"){finish_search();std::cout<<board.fen()<<std::endl;}
+        else if(c=="threats"){finish_search();print_threats();}
+        else if(c=="params"){finish_search();print_params();}
+        else if(c=="hashfull"){finish_search();std::cout<<std::fixed<<std::setprecision(1)<<tt.fill_permille()/10.0<<std::endl;} 
+        else if(c=="pretty"){prettyEnabled=!prettyEnabled;std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
+        else if(c=="bench"){finish_search();run_bench_once(true);}
+        else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<evaluate(board,a)<<std::endl;}
         else if(c=="verifyaccum"){finish_search();std::string reason;bool ok=verify_accumulator_updates(reason);std::cout<<"info string NNUE accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify960"){finish_search();std::string reason;bool ok=verify_chess960(reason);std::cout<<"info string Chess960 verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, d, eval, verifyaccum, verify960, quit"<<std::endl;
+        else if(c=="scoredata"){finish_search();run_scoredata(t);}
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verify960, quit"<<std::endl;
+        else std::cout<<"info error unknown command "<<c<<std::endl;
     }
 public:
     UCIEngine() { tt.resize(hashMb); rebuild_searchers(); }
+    void run_bench_once(bool printResult){
+        finish_search();
+        if(threads!=1){threads=1;rebuild_searchers();}
+        const bool previous=UCI_OUTPUT_ENABLED.exchange(false,std::memory_order_relaxed);
+        const auto started=std::chrono::steady_clock::now();uint64_t totalNodes=0;
+        for(const char* fen:CALVIN_BENCH_FENS){
+            if(!board.set_fen(fen)){UCI_OUTPUT_ENABLED.store(previous,std::memory_order_relaxed);throw std::runtime_error("invalid built-in Bench FEN");}
+            *threadBoards[0]=board;searchers[0]->clear_history();tt.new_search();stop.store(false,std::memory_order_relaxed);
+            SearchLimits limits;limits.depth=10;
+            const auto result=searchers[0]->run(limits,true);totalNodes+=result.nodes;
+        }
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+        UCI_OUTPUT_ENABLED.store(previous,std::memory_order_relaxed);
+        if(printResult){const uint64_t nps=elapsed>0?totalNodes*1000/static_cast<uint64_t>(elapsed):0;std::cout<<totalNodes<<" nodes "<<nps<<" nps"<<std::endl;}
+    }
     void loop(){std::string line;while(!quit&&std::getline(std::cin,line)){command(line);}finish_search();}
 };
 
 } // namespace calvin
 
+int run_data_debugger(const char* inputPath,const char* outputPath){
+    std::ifstream input(inputPath);if(!input){std::cerr<<"data-debugger: cannot open input file "<<inputPath<<std::endl;return 2;}
+    std::ofstream output(outputPath,std::ios::app);if(!output){std::cerr<<"data-debugger: cannot open output file "<<outputPath<<std::endl;return 2;}
+    constexpr size_t BATCH_SIZE=10000;std::vector<std::string> batch;batch.reserve(BATCH_SIZE);
+    uint64_t count=0,filtered=0;std::string line;
+    auto flush=[&](){for(const auto& item:batch)output<<item<<'\n';output.flush();batch.clear();};
+    while(std::getline(input,line)){
+        ++count;const size_t a=line.find('|');const size_t b=a==std::string::npos?a:line.find('|',a+1);
+        if(a==std::string::npos||b==std::string::npos){std::cerr<<"data-debugger: malformed line "<<count<<std::endl;return 3;}
+        try{
+            const std::string scoreText=line.substr(a+1,b-a-1);const std::string resultText=line.substr(b+1);
+            auto trim=[](std::string x){const auto first=x.find_first_not_of(" \t\r");if(first==std::string::npos)return std::string{};const auto last=x.find_last_not_of(" \t\r");return x.substr(first,last-first+1);};
+            const int score=std::stoi(trim(scoreText));const std::string result=trim(resultText);
+            const bool tooHigh=std::abs(score)>=10000;
+            const bool badResult=(score>=1000&&calvin::lower_ascii(result)=="0.0")||(score<=-1000&&calvin::lower_ascii(result)=="1.0");
+            if(tooHigh||badResult){++filtered;continue;}
+            batch.push_back(line);if(batch.size()==BATCH_SIZE)flush();
+        }catch(...){std::cerr<<"data-debugger: invalid score/result on line "<<count<<std::endl;return 3;}
+        if(count%1000000==0)std::cout<<"count: "<<count<<", filtered: "<<filtered<<std::endl;
+    }
+    if(!batch.empty())flush();
+    std::cout<<"total positions: "<<count<<"\nfiltered positions: "<<filtered<<std::endl;
+    return 0;
+}
+
 int main(int argc,char**argv){
     using namespace calvin;
-    if(!NET.load()){std::cerr<<"Calvin: unable to load embedded or sidecar calvin1024_8b.nnue network"<<std::endl;return 2;}
+    if(argc==4&&std::string(argv[1])=="data-debugger")return run_data_debugger(argv[2],argv[3]);
     if(argc>1&&std::string(argv[1])=="--version"){std::cout<<"Calvin 6.2.0 C++ Native Port"<<std::endl;return 0;}
-    UCIEngine engine;engine.loop();return 0;
+    if(!NET.load()){std::cerr<<"Calvin: unable to load embedded or sidecar calvin1024_8b.nnue network"<<std::endl;return 2;}
+    UCIEngine engine;
+    if(argc>1&&std::string(argv[1])=="bench"){engine.run_bench_once(false);engine.run_bench_once(false);engine.run_bench_once(true);return 0;}
+    engine.loop();return 0;
 }
