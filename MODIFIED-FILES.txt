@@ -1,21 +1,14 @@
-Calvin 6.2.0-SNAPSHOT native C++ Stage 3 — modified/new files only
-Baseline: calvin-chess-engine-main (1).zip, uploaded 14 December 2026.
-All 88 original Java production/test source files are retained byte-for-byte.
-No official NNUE file is supplied in the baseline; no synthetic network is included.
+Stage 5 changed/new files only (relative to the uploaded Calvin source archive):
 
-Modified files:
-  MODIFIED-FILES.txt
-  calvin/CHANGELOG.txt
-  calvin/PORT-AUDIT.md
-  calvin/README.md
-  calvin/VERIFICATION.md
-  calvin/calvin.cpp
-  calvin/test-native.sh
+MODIFIED-FILES.txt
+calvin/CHANGELOG.txt
+calvin/DEPTH-COMPARISON.md
+calvin/PORT-AUDIT.md
+calvin/README.md
+calvin/SYNTHETIC-DEPTH-COMPARISON.csv
+calvin/VERIFICATION.md
+calvin/calvin.cpp
+calvin/compare-depth.py
+calvin/test-native.sh
 
-New files:
-  calvin/DEPTH-COMPARISON.md
-  calvin/SYNTHETIC-DEPTH-COMPARISON.csv
-  calvin/compare-depth.py
-
-No baseline files deleted.
-Known remaining parity gaps and test limitations are documented in calvin/PORT-AUDIT.md.
+All original Java source and test files are retained byte-for-byte unchanged. The official NNUE is absent from the uploaded source archive and is not included.
