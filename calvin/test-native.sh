@@ -25,6 +25,10 @@ if ! printf 'verifyaccum\nquit\n' | "$BIN" | grep -q 'NNUE accumulator verificat
   echo "FAIL: incremental NNUE accumulator updates" >&2; exit 1
 fi
 echo "PASS: incremental NNUE accumulator updates vs full refresh"
+if ! printf 'verify960\nquit\n' | "$BIN" | grep -q 'Chess960 verification PASS'; then
+  echo "FAIL: Chess960 castling/FEN/undo/accumulator checks" >&2; exit 1
+fi
+echo "PASS: Chess960 castling/FEN/undo/accumulator checks"
 # Exact Java-vs-native network parity cases recorded from this source snapshot.
 for spec in \
   'startpos|29' \

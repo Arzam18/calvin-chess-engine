@@ -18,3 +18,32 @@ Audit/build-integrity corrections — 14 December 2026
 - Updated the port documentation to disclose that this uploaded ZIP has no NNUE file and cannot independently reproduce the earlier NNUE/evaluation verification.
 - Added PORT-AUDIT.md with a source-to-native coverage inventory and a concrete completion checklist.
 - Kept every original Java source file unchanged.
+
+
+Stage 3 — search, concurrency, Chess960 and UCI — 14 December 2026
+
+- Added Chess960/Shredder-FEN rook-origin castling rights and UCI_Chess960 move encoding.
+- Added make/unmake and incremental NNUE accumulator handling for Chess960 castling overlap cases.
+- Added Chess960 and expanded accumulator self-check commands.
+- Expanded native search histories, capture/continuation scoring, correction-history tables, TT-PV/bound handling, pruning, reductions/extensions, iterative deepening and aspiration retry behavior.
+- Kept Searcher/history instances persistent across moves and added ucinewgame history reset.
+- Added Lazy-SMP-style independent workers over a synchronized shared transposition table.
+- Added Ponder option, go ponder, ponderhit, and optional ponder-move output.
+- Corrected in-check extension handling and Java-compatible completed-depth limit semantics.
+- Added Java-vs-native depth comparison harness and a clearly labelled synthetic-only results CSV.
+- Ran six standard perft checks, accumulator mechanics, Chess960 edge cases, ASan/UBSan, four-thread ThreadSanitizer, and UCI Ponder smoke tests.
+- Full parity is still not claimed: Java lazy move-generator stages, the full 129-option EngineConfig tuning surface, Pretty/Bench/scoredata/training and all SAN/PGN utilities remain incomplete or need explicit disposition.
+- Official NNUE is absent from the input archive; synthetic tests do not verify real network outputs, Android performance or playing strength.
+
+
+Stage 3 search-parity refinement — 14 December 2026
+
+- Replaced eager full sorting with incremental selection-sort move selection, matching the Java MovePicker selection policy more closely.
+- Classified quiet checking killer moves through the killer stage rather than always forcing them into the bad-noisy class.
+- Implemented Java-style skip-remaining-quiets behavior after quiet futility, history and late-move pruning triggers.
+- Added separate-FEN repeated warm-up controls to the Java-vs-C++ diagnostic harness.
+- Corrected TT-move classification, quiet-check and quiet-killer stage handling, and skip-remaining-quiets behavior to more closely match Java MovePicker.
+- Corrected the first-iteration soft-time stability accounting: the fallback root move is no longer treated as a previous search result, matching Java ThreadData and avoiding an early soft-time reduction.
+- Added a warmed Java-vs-C++ synthetic depth diagnostic. On the zero-weight host fixture, average 500 ms depth was 18.9 (Java) vs 19.7 (C++); fixed-depth native node count remained 1.38x Java.
+- Re-ran six standard perft tests, accumulator and Chess960 checks, ASan/UBSan, TSAN, and UCI Ponder/ponderhit smoke tests.
+- The staged Java move generator is still not fully translated, the full 129-option tuning surface is not exposed, and official-network/device validation remains blocked.

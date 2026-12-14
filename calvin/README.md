@@ -1,52 +1,50 @@
-# Calvin 6.2.0-SNAPSHOT — Native C++ Port
+# Calvin 6.2.0-SNAPSHOT — Native C++ Port (Stage 3)
 
-This folder is intentionally **flat**: every native-port source/build/documentation file is directly inside `calvin/`. The original Java source tree is kept separately and unmodified in the enclosing project.
+The native engine is kept in this intentionally **flat** `calvin/` directory. The original Java source tree remains at its original project paths and is retained unchanged.
 
-**Important input requirement:** the uploaded ZIP does not contain `calvin1024_8b.nnue`. The build scripts therefore accept the original network either in this folder or at the Java source path `src/main/resources/calvin1024_8b.nnue`, and verify its recorded size and SHA-256 before embedding it. No placeholder network is supplied.
+## Current status
 
-## Port details
+Stage 3 adds Chess960 castling, Shredder-FEN rook origins, incremental Chess960 NNUE deltas, persistent histories, correction-history tables, expanded PVS/pruning/reduction/extension logic, Lazy SMP workers, thread-safe shared TT access, and UCI `Ponder`/`ponderhit` behavior.
 
-- Native language: C++17.
-- Source baseline: the uploaded Calvin `6.2.0-SNAPSHOT` archive.
-- Evaluation: Calvin's supplied `calvin1024_8b.nnue` weights, loaded in the same little-endian layout defined by the Java `Network` loader.
-- Architecture: 768 inputs, 1024 hidden units, 8 king buckets, horizontal mirroring, SCReLU, quantisation `[255, 64]`, scale `400`.
-- NNUE accumulator updates use 16-bit operations; the AArch64 build uses NEON. The original network does not expose an int8 dot-product layer, so this build does not claim SDOT/UDOT acceleration.
-- Android target: Bionic AArch64, API 24, NDK r27c `27.2.12479018`, one search thread.
-- The Android binary embeds the NNUE weights, so it is a single engine executable with no runtime network sidecar.
+**This is not yet a full feature- or algorithm-parity port.** In particular, the Java staged move picker now has closer incremental selection/classification behavior, but the native implementation still generates the complete legal-move list up front rather than using Java’s lazy stage filters; the full 129-option EngineConfig tuning surface is not exposed/applied; and Java's pretty console, Bench, scoredata/training, SAN/PGN and utility facilities are not all ported. See [`PORT-AUDIT.md`](PORT-AUDIT.md) for the full coverage and remaining work.
 
-## Build on Linux
+## Required network
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j2
-ctest --test-dir build --output-on-failure
-bash test-native.sh
-```
+The uploaded source archive does not contain the official `calvin1024_8b.nnue`. The exact expected file is 12,589,120 bytes with SHA-256:
 
-To test a search through a pipe (the engine reads UCI asynchronously), keep the input open until the search finishes:
+`85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3`
+
+Place that **unchanged official file** at `src/main/resources/calvin1024_8b.nnue` or directly inside `calvin/`, or set `CALVIN_NET_FILE` / `-DCALVIN_NET_FILE=...`. The CMake build checks the exact size and hash before embedding. A missing or different file is rejected. No placeholder, zero-weight, or fabricated network is shipped.
+
+## Host build
 
 ```sh
-{ printf 'uci\nposition startpos\ngo depth 8\n'; sleep 2; printf 'quit\n'; } | ./build/calvin
+cmake -S calvin -B build-calvin -DCMAKE_BUILD_TYPE=Release
+cmake --build build-calvin -j2
+ctest --test-dir build-calvin --output-on-failure
 ```
 
-CMake assembles the embedded network object from `calvin_embed.S.in`; no separate network file is needed at runtime.
-
-## Build Android ARM64
-
-Set `ANDROID_NDK_HOME` to NDK r27c, then run:
+With the official network available, run the full native checks:
 
 ```sh
-bash build-android.sh
+./calvin/test-native.sh ./build-calvin/calvin
 ```
 
-The result is `out-android/calvin`. The included `android.yml` is a manual GitHub Actions workflow template; copy it to `.github/workflows/android.yml` in the repository to enable the workflow.
+The `test-native.sh` script includes the recorded Java NNUE output parity expectations and therefore requires the original verified network. It must not be run against a synthetic fixture and interpreted as an NNUE test.
 
-## Current scope and limitations
+## UCI surface currently implemented
 
-This is the first native conversion stage. It implements standard chess UCI, legal move generation, FEN positions, perft, repetition/fifty-move/insufficient-material draw detection, a transposition table, iterative deepening, PVS alpha-beta, quiescence, null-move pruning, LMR, basic history/killers, time controls, and Calvin's exact NNUE parameterisation and weight file.
+- `Hash`, `Threads`, `Ponder`, `UCI_Chess960`
+- `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `quit`
+- Search limits: depth, movetime, nodes, wtime/btime, winc/binc, infinite, ponder and searchmoves
+- Native diagnostics: `perft`, `d`, `eval`, `verifyaccum`, `verify960`, `help`
 
-It is **not yet a feature-for-feature translation** of every Java search enhancement. In particular, Lazy SMP, the Java continuation/correction-history tables, full Calvin time-stability heuristics, Chess960/DFRC castling, and Java diagnostic/utility commands are not implemented in this first port. `Threads` is restricted to 1. Do not treat its playing strength as equivalent to the Java release until it passes perft, NNUE parity, and head-to-head testing.
+The Java engine exposes many additional tunable options and commands. These are not silently claimed as implemented in C++.
 
-## Network provenance
+## Android build
 
-The original network must be supplied separately at `src/main/resources/calvin1024_8b.nnue` or directly inside `calvin/`. Before embedding, the build checks for 12,589,120 bytes and SHA-256 `85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3`. The Android executable then embeds the verified bytes with the assembly `.incbin` directive. The current archive itself does not include those bytes.
+The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The native build was **not** run in this environment; the official network is also required. Do not treat the host build/sanitizer checks as Android verification.
+
+## Depth comparison
+
+Use `compare-depth.py` to compare the Java and native UCI engines with identical positions, Hash, Threads and limits. The harness supports repeated warm-up on a separate FEN so the measured positions do not inherit warm-up TT entries. Both engines must use the same original verified NNUE. A zero-weight fixture can only smoke-test UCI/search plumbing; it cannot measure real search quality or strength. The included `SYNTHETIC-DEPTH-COMPARISON.csv` is explicitly a synthetic-only diagnostic, not a benchmark.
