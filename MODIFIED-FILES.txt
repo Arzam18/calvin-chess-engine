@@ -1,0 +1,11 @@
+Calvin native-port audit/build-integrity pass — 14 December 2026
+
+Only changed/new files are included in the modified-only archive.
+
+calvin/CMakeLists.txt
+calvin/CHANGELOG.txt
+calvin/PORT-AUDIT.md
+calvin/README.md
+calvin/VERIFICATION.md
+calvin/build-android.sh
+calvin/calvin.cpp
