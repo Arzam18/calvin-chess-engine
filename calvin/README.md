@@ -1,6 +1,8 @@
 # Calvin 6.2.0-SNAPSHOT — Native C++ Port
 
-This folder is intentionally **flat**: every native-port file and the source NNUE network are directly inside `calvin/`. The original Java source tree is kept separately and unmodified in the enclosing project.
+This folder is intentionally **flat**: every native-port source/build/documentation file is directly inside `calvin/`. The original Java source tree is kept separately and unmodified in the enclosing project.
+
+**Important input requirement:** the uploaded ZIP does not contain `calvin1024_8b.nnue`. The build scripts therefore accept the original network either in this folder or at the Java source path `src/main/resources/calvin1024_8b.nnue`, and verify its recorded size and SHA-256 before embedding it. No placeholder network is supplied.
 
 ## Port details
 
@@ -47,4 +49,4 @@ It is **not yet a feature-for-feature translation** of every Java search enhance
 
 ## Network provenance
 
-The original network file is copied byte-for-byte from `src/main/resources/calvin1024_8b.nnue`. It is embedded into the Android executable at build time by the assembly `.incbin` directive.
+The original network must be supplied separately at `src/main/resources/calvin1024_8b.nnue` or directly inside `calvin/`. Before embedding, the build checks for 12,589,120 bytes and SHA-256 `85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3`. The Android executable then embeds the verified bytes with the assembly `.incbin` directive. The current archive itself does not include those bytes.

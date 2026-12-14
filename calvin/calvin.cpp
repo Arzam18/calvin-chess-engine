@@ -387,11 +387,11 @@ struct Network {
         size=bytes.size();
         if(size<((static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN+HIDDEN+2*HIDDEN+1)*2))return false;
         auto val=[&](size_t i){return bytes[i];};
-        inputWeights.resize(static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN); size_t off=0;
-        for(auto& x:inputWeights){uint16_t u=static_cast<uint16_t>(val(off))|static_cast<uint16_t>(val(off+1)<<8);x=static_cast<int16_t>(u);off+=2;}
-        for(auto& x:inputBias){uint16_t u=static_cast<uint16_t>(val(off))|static_cast<uint16_t>(val(off+1)<<8);x=static_cast<int16_t>(u);off+=2;}
-        for(auto& x:outputWeights){uint16_t u=static_cast<uint16_t>(val(off))|static_cast<uint16_t>(val(off+1)<<8);x=static_cast<int16_t>(u);off+=2;}
-        uint16_t u=static_cast<uint16_t>(val(off))|static_cast<uint16_t>(val(off+1)<<8);outputBias=static_cast<int16_t>(u);loaded=true;return true;
+        inputWeights.resize(static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN); size_t sidecar_off=0;
+        for(auto& x:inputWeights){uint16_t u=static_cast<uint16_t>(val(sidecar_off))|static_cast<uint16_t>(val(sidecar_off+1)<<8);x=static_cast<int16_t>(u);sidecar_off+=2;}
+        for(auto& x:inputBias){uint16_t u=static_cast<uint16_t>(val(sidecar_off))|static_cast<uint16_t>(val(sidecar_off+1)<<8);x=static_cast<int16_t>(u);sidecar_off+=2;}
+        for(auto& x:outputWeights){uint16_t u=static_cast<uint16_t>(val(sidecar_off))|static_cast<uint16_t>(val(sidecar_off+1)<<8);x=static_cast<int16_t>(u);sidecar_off+=2;}
+        uint16_t u=static_cast<uint16_t>(val(sidecar_off))|static_cast<uint16_t>(val(sidecar_off+1)<<8);outputBias=static_cast<int16_t>(u);loaded=true;return true;
 #endif
         const size_t required=(static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN+HIDDEN+2*HIDDEN+1)*2;
         if(!data||size<required)return false;

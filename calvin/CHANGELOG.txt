@@ -9,3 +9,12 @@ Calvin native C++ port — initial conversion
 - Added CMake, NDK r27c/API 24 build script, and manual GitHub Actions workflow.
 
 Not claimed as complete: exact full-search parity, multithreading/Lazy SMP, Chess960/DFRC, complete search-history/correction features, or engine-strength parity. Those require further porting and testing.
+
+Audit/build-integrity corrections — 14 December 2026
+
+- Fixed the non-embedded NNUE sidecar loader's duplicate byte-offset declaration so the portable host build compiles.
+- Updated CMake and the Android build script to locate the original NNUE either in the flat calvin/ folder or in src/main/resources/, with an explicit CALVIN_NET_FILE override.
+- Added exact NNUE byte-count and SHA-256 verification before embedding.
+- Updated the port documentation to disclose that this uploaded ZIP has no NNUE file and cannot independently reproduce the earlier NNUE/evaluation verification.
+- Added PORT-AUDIT.md with a source-to-native coverage inventory and a concrete completion checklist.
+- Kept every original Java source file unchanged.

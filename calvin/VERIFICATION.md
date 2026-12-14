@@ -1,3 +1,9 @@
+# Current archive audit — 14 December 2026
+
+The uploaded archive contains the 62-file Java production source tree and an earlier, explicitly first-stage C++ conversion. It does **not** contain `src/main/resources/calvin1024_8b.nnue` or `calvin/calvin1024_8b.nnue`. A clean CMake configure of this exact archive therefore stops at the required-network check; no build or runtime result can be reproduced from this ZIP alone. The earlier host-verification results recorded below are historical notes from the prior conversion session, not a fresh verification of this uploaded archive.
+
+The native conversion is not feature-complete. Its own `README.md` lists major missing components; the source-to-source audit is summarized in `PORT-AUDIT.md`. The engine must not be described as a full Calvin 6.2.0 port or strength-equivalent to the Java source at this stage.
+
 Calvin C++ port — verification record (initial stage)
 
 Source examined
