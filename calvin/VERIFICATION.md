@@ -1,4 +1,4 @@
-# Calvin Native Port — Verification Record (Stage 15 current; prior stages retained)
+# Calvin Native Port — Verification Record (Stage 16 current; prior stages retained)
 
 **Date:** 14 December 2026  
 **Input:** `calvin-chess-engine-main (1).zip` (Calvin 6.2.0-SNAPSHOT)  
@@ -393,3 +393,46 @@ The Java Kiwipete oracle prints a failed aspiration retry at depth 6 (`27 cp / 6
 ### Limits
 
 The seven-position synthetic non-zero search corpus now matches exact final per-depth scores, node totals, root-move node totals and best moves. That is strong evidence that the identified LMR/PVS depth bug and the prior two node-count differences are corrected, but it is not universal search parity. The official `calvin1024_8b.nnue` remains absent, so no official-network evaluation/incremental parity or playing-strength claim is made. Android NDK r27c/API 24, AArch64, DroidFish and Galaxy A16 tests remain unperformed.
+
+
+## Stage 16 — Lazy SMP lifecycle and shared-TT clear correction
+
+**Date:** 15 December 2026  
+**Baseline:** `Calvin-6.1.1-Stage15-SearchParity-Complete-Source.zip`  
+**Identity:** Calvin 6.1.1
+
+### Implementation
+
+- Fixed native `ucinewgame`: the command now stops the active search, clears pondering, restores start position, clears the shared four-way TT and clears every worker's private search/evaluation histories. This matches Java `Engine.newGame()` → `ParallelSearcher.clearHistory()` behavior.
+- Fixed native `bench`: before every FEN, it now clears the shared TT and every worker history, matching Java `Bench.run()` calling `search.clearHistory()` for each test position. After the single-thread search returns, it advances the TT generation once, matching `ParallelSearcher.search()` calling `tt.birthday()`.
+- Added `verify-newgame`, which stores and probes a marker TT entry, executes the exact reset routine used by `ucinewgame`, and verifies that the entry no longer probes and the board is the standard start position.
+- Added the new-game reset diagnostic to both `test-java-parallel.sh` and `test-native.sh`.
+
+### Test results
+
+| Test | Result |
+|---|---|
+| `test-java-parallel.sh` | PASS; full script exit 0 |
+| Java/C++ TT clear and new-game state | PASS; marker TT entry removed, board reset |
+| Java/C++ Lazy SMP result reduction | PASS; Threads=2/4, start position and Kiwipete |
+| Aggregate worker node accounting | PASS on the same 2/4-thread corpus |
+| Forced-mate result handling | PASS |
+| Threads=4 stop → bestmove → fresh search → bestmove | PASS |
+| Non-zero synthetic single-thread search | PASS; 7 positions × 6 final depth records, 164 root-move node records |
+| Zero-network search mechanics | PASS; 8 positions / 48 depth records |
+| Zobrist keys | PASS; 6 fixtures / 24 key comparisons |
+| Ordered move generation | PASS; 978 positions / 3,912 filters / 54,405 moves |
+| SEE | PASS; 25,744 moves across 967 positions |
+| Native perft | PASS; six reference totals |
+| UCI identity/options/tunables | PASS; Calvin 6.1.1, 134 options, 129 tunables |
+| MovePicker / magic tables / Chess960 / accumulator / null / repetition | PASS; all recorded fixtures |
+| ASan/UBSan multi-thread smoke | PASS; new-game reset plus four-thread depth-6 search, no diagnostics |
+| Warning-clean host compilation | PASS; C++17 / `-Wall -Wextra -Wpedantic` |
+
+`test-native.sh` executed all native checks and the Java move-generation comparison, then the container's 20-second command cap interrupted the wrapper during its final Java search subtest. The same `test-java-search.sh` was run separately to completion and passed. The parallel, non-zero, hash, move-generation, SEE and zero-network search scripts were also run independently to completion.
+
+### Qualification
+
+The Java and C++ parallel tests check each runtime's deepest-worker selection, later-worker tie behavior, aggregate node count and bestmove consistency, as well as C++ stop/restart behavior. They do not establish deterministic equality of concurrent worker scheduling or shared-TT access interleavings. The test network is synthetic and temporary, not the official `calvin1024_8b.nnue`. No official-network, playing-strength, Android or device result is claimed.
+
+**Stage 16 conclusion:** the native new-game/Bench shared-TT lifecycle discrepancy is fixed and regression-tested. Bounded SMP lifecycle and search checks pass; universal full-search/parallel parity remains open.

@@ -1,9 +1,9 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 15 current)
+# Calvin 6.1.1 — Native Port Audit (Stage 16 current)
 
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
 **Native source layout:** flat `calvin/` directory; original Java project retained unchanged.  
-**Current milestone:** Stage 15 continuation; Java-compatible Zobrist keys, null-move halfmove reset, single-prior-occurrence effective-draw semantics and LMR-adjusted PVS depth reuse are corrected. The final completed search records now match Java on all seven deterministic non-zero synthetic-network diagnostics, including per-root-move node counts. This is a bounded corpus result, not proof of universal search parity or official-network/strength equivalence.
+**Current milestone:** Stage 16; in addition to the Stage 15 search corrections, native `ucinewgame` now clears the shared transposition table and worker histories, and the native Bench loop clears shared search state before each FEN like Java `Bench`. A dedicated diagnostic exercises the actual new-game reset path. The complete parallel test suite passes its documented Java/C++ Threads=2/4 selection and node-aggregation checks, forced-mate check, and four-thread stop/restart check. The seven-position deterministic non-zero single-thread search corpus also matches final depth records and per-root-move node counts. These are bounded host-test results, not proof of universal parallel scheduling equivalence, official-network parity or playing-strength equivalence.
 
 ## 1. Reference-source inventory
 
@@ -40,7 +40,7 @@ The original Java files are preserved byte-for-byte in the source package. Nativ
 - The native option registry now contains all 129 Java `EngineConfig` tunables with their Java defaults/min/max/step metadata. `uci` emits all 129 UCI spin options; `setoption` validates and updates them; `params` emits sorted SPSA rows.
 - Tunable values are connected to native search/evaluation/time-management call sites, including SEE piece values, SEE thresholds, move-ordering history values, LMR, pruning, extensions, aspiration windows, correction weights, and clock allocation.
 - At the Stage 6 baseline, the native move picker still generated the complete legal-move list before selecting the next move. Stage 7 replaces that eager path with stage-deferred PVS and quiescence pickers; see the Stage 7 update below.
-- Searcher branches and stack bookkeeping have not been proven line-by-line identical to all Java `Searcher.java` paths. Helper-thread scheduling and result aggregation also differ in implementation and remain unverified against Java `ParallelSearcher`.
+- Searcher branches and stack bookkeeping have not been proven line-by-line identical to all Java `Searcher.java` paths. Stage 16 adds runtime checks for the shared-TT clear lifecycle, deepest-worker selection, later-worker tie-breaking, total-node aggregation and stop/restart at 2/4 workers. These checks validate the reduction/lifecycle invariants but do not make concurrent worker scheduling or shared-TT interleavings deterministic across Java and C++.
 
 ### UCI and support utilities
 
@@ -491,3 +491,34 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - The original Java production and test sources, `pom.xml` and `LICENSE` remain unchanged; native files remain flat in `calvin/`. No temporary networks, trace-only instrumentation or compiled binaries are included in the source packages.
 
 **Stage 15 continuation decision:** the two previously observed Kiwipete and en-passant node-count discrepancies are corrected on the seven-position deterministic synthetic-network diagnostic corpus. All tested final depth records, root-move node counts and best moves match. This is bounded differential evidence, not universal search parity or full-port completion. Calvin remains in progress; Booot stays on hold.
+
+
+## Stage 16 — Lazy SMP lifecycle and shared-TT reset parity — 15 December 2026
+
+### Source-level discrepancy fixed
+
+- The original Java `Engine.newGame()` calls `ParallelSearcher.clearHistory()`. `ParallelSearcher.clearHistory()` clears the shared `TranspositionTable` and each worker's private search/evaluation history before resetting the board to the start position. Native `ucinewgame` previously stopped the active search, reset the board and cleared per-worker histories, but did not clear the shared TT.
+- Added a single `clear_parallel_history()` routine that clears the shared TT and all worker histories. The native `ucinewgame` path now calls `reset_new_game()`, which stops the active worker, clears pondering, restores the start position and invokes that shared reset routine.
+- Java `Bench.run()` calls `search.clearHistory()` before every benchmark FEN. Native `run_bench_once()` previously cleared only the active Searcher's histories and advanced the TT generation before searching. It now clears the same shared TT and worker history state before every benchmark position, then advances the TT generation once after that position finishes, matching Java’s clear-before-search / birthday-after-search lifecycle.
+- Added the UCI diagnostic `verify-newgame`. It inserts and probes a marker TT entry, invokes the exact reset routine used by `ucinewgame`, then verifies the marker is gone and the board is the standard starting position.
+
+### Verification actually run
+
+- `bash calvin/test-java-parallel.sh`: **PASS** after Stage 16 changes. It verified native new-game TT reset; Java/native null-move and effective-repetition semantics; four non-zero synthetic evaluation positions; 48 incremental child evaluations; accumulator refresh/update; Java and C++ Lazy SMP result selection/node aggregation at Threads=2 and 4 on start position and Kiwipete; forced-mate result handling; the four-position non-zero search diagnostic; and Threads=4 stop → bestmove → fresh search → bestmove. The script exits successfully.
+- `bash calvin/test-java-nonzero-search.sh`: **PASS** on seven synthetic-network FENs through six completed depths, including exact final score/node records, 164 root-move node counts and best moves.
+- `bash calvin/test-java-search.sh`: **PASS** on eight zero-network positions / 48 depth records and root-move node totals. Zero-network results validate covered mechanics only.
+- `bash calvin/test-java-hash.sh`: **PASS**, six fixtures / 24 key comparisons.
+- `bash calvin/test-java-movegen.sh`: **PASS**, 978 positions, 3,912 filter records and 54,405 ordered moves.
+- `bash calvin/test-java-see.sh`: **PASS**, 25,744 legal move SEE values over 967 positions.
+- Native checks against a temporary deterministic synthetic network: **PASS** for six perft totals, Calvin 6.1.1 identity, 134 UCI options, 129 tunables, `go perft`, DataDebugger, accumulator, `verify-newgame`, null-move, repetition, Chess960, five MovePicker fixtures and 107,648 magic-table blocker subsets. The full `test-native.sh` wrapper was interrupted by the 20-second command execution cap during its final Java search subtest; that search subtest was run separately and passed.
+- Fresh ASan/UBSan build: **PASS** for `verify-newgame` followed by a four-thread depth-6 start-position search, with no AddressSanitizer or UndefinedBehaviorSanitizer diagnostics.
+- Warning-clean C++17 host compilation: **PASS** with `-O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic`.
+
+### Remaining limits
+
+- The parallel tests verify each engine's deepest-worker/later-tie reduction and summed node count, and check native stop/restart. They do not claim deterministic equality of Java and C++ worker schedules, TT interleavings, worker-specific depth or selected move in general multi-thread searches.
+- All 129 tunable perturbations, Java `scoredata` timeout/error/progress behavior, full Pretty rendering, and remaining SAN/PGN/standalone utilities remain incomplete or not fully differentially tested.
+- The official `calvin1024_8b.nnue` is absent from the input archive. Synthetic network tests do not establish official evaluation or playing strength.
+- Android NDK r27c/API 24 compilation, AArch64 instruction/disassembly checks, DroidFish runtime and Galaxy A16 testing remain unperformed.
+
+**Stage 16 decision:** the shared-TT clearing mismatch in `ucinewgame` and `bench` is corrected and tested. The documented bounded parallel lifecycle/reduction checks pass. Calvin remains an incomplete full port; do not move to Booot yet.

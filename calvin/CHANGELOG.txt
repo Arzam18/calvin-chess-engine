@@ -219,3 +219,17 @@ Stage 15 continuation — LMR-adjusted PVS depth and exact synthetic search diff
 - Fresh ASan/UBSan checks passed start-position perft depth 3, null-move, repetition, Chess960 and accumulator diagnostics with no sanitizer findings.
 - `test-java-parallel.sh` after the fix exceeded the 300-second execution limit; the full multithreaded/shared-TT suite is not claimed as freshly passed.
 - Official `calvin1024_8b.nnue` is absent. Synthetic network search parity does not establish official-network evaluation or playing strength. Android NDK/AArch64/DroidFish/A16 and remaining utilities/tunable differential remain open.
+
+
+Stage 16 — Lazy SMP lifecycle and shared transposition-table reset — 15 December 2026
+
+- Corrected native `ucinewgame` to clear the shared transposition table as well as per-worker search/evaluation histories, matching Java `Engine.newGame()` and `ParallelSearcher.clearHistory()`.
+- Added `clear_parallel_history()` and used it from the actual new-game reset path.
+- Corrected native Bench setup to clear shared TT and worker histories before every benchmark FEN, then advance TT age once after the search; this matches Java Bench plus `ParallelSearcher.search()` lifecycle.
+- Added `verify-newgame`, which checks a seeded TT entry is removed by the same reset helper used by `ucinewgame`, and verifies the board returns to standard start position.
+- Added the regression to `test-java-parallel.sh` and `test-native.sh`.
+- Re-ran full `test-java-parallel.sh` successfully: TT reset, Threads=2/4 result selection and node aggregation, forced mate, stop/restart and synthetic evaluation/search diagnostics passed.
+- Re-ran seven-position non-zero search differential, eight-position zero-network search, six-fixture hash, 978-position move generation and SEE differentials successfully.
+- Ran ASan/UBSan on new-game reset followed by a four-thread depth-6 search; no sanitizer findings.
+- No original Java source, pom.xml, LICENSE, engine identity or official NNUE was changed. No synthetic network or compiled binary is shipped.
+- Remaining: broader randomized/many-thread SMP scheduling and TT-interleaving parity, 129 tunable perturbations, residual utilities, official NNUE, Android NDK/AArch64 and DroidFish/device/strength validation.

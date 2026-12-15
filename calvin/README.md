@@ -1,6 +1,6 @@
-# Calvin 6.1.1 — Native C++ Port (Stage 15 continuation)
+# Calvin 6.1.1 — Native C++ Port (Stage 16 continuation)
 
-The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project remains at its original paths and is unchanged through Stage 13.
+The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java production/test source files, pom.xml and LICENSE remain at their original paths and are unchanged from the Stage 15 baseline.
 
 ## Stage 10 result: ordered Java move-generation differential
 
@@ -22,7 +22,7 @@ This is a direct differential against the Java runtime for the checked-in corpus
 
 ## Current completion status
 
-The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12 parallel-result/lifecycle diagnostics, Stage 13 SEE corpus, Stage 14 Java Zobrist-key differential and Stage 15 search-state corrections are complete for their documented test scopes. Stage 15 corrected null-move halfmove reset, Java effective-draw semantics, and reuse of the LMR-adjusted depth in the subsequent PVS full-window re-search. The final completed records now match Java on seven deterministic non-zero synthetic-network positions through depth 6, including per-root-move node counts. This is a bounded regression corpus, not proof of universal search parity. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Broad Java `Searcher`/`ParallelSearcher` parity, all 129 tunable perturbations, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
+The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12/16 parallel-result and lifecycle checks, Stage 13 SEE corpus, Stage 14 Java Zobrist-key differential and Stage 15 search-state corrections are complete for their documented scopes. Stage 16 corrected native `ucinewgame` and Bench shared-TT clearing to match Java, and the complete documented parallel test script passes its Threads=2/4 selection, node-aggregation and stop/restart checks. Stage 15's final completed records also match Java on seven deterministic non-zero synthetic-network positions through depth 6, including per-root-move node counts. These are bounded regression results, not proof of universal concurrent scheduling or search parity. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Broader Java `Searcher`/`ParallelSearcher` parity, all 129 tunable perturbations, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 
@@ -62,7 +62,7 @@ They require JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 com
 - UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus all 129 Java tunables.
 - UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `quit`.
 - Search: `depth`, `movetime`, `nodes`, `wtime`/`btime`, `winc`/`binc`, `infinite`, `ponder`, `searchmoves`, and `go perft <depth>`.
-- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
+- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verify-newgame`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
 - Offline data filter: `calvin data-debugger <input-file> <output-file>`.
 
 `scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like the Java implementation. The `pretty` command/option currently preserves the toggle interface; the full Java ANSI console presentation remains outstanding.

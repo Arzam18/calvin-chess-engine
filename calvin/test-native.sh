@@ -54,6 +54,10 @@ if ! printf 'verifyaccum\nquit\n' | "$BIN" | grep -q 'NNUE accumulator verificat
   echo "FAIL: incremental NNUE accumulator updates" >&2; exit 1
 fi
 echo "PASS: incremental NNUE accumulator updates vs full refresh"
+if ! printf 'position fen 4k3/8/8/8/8/8/8/4K2R w - - 0 1\nverify-newgame\nquit\n' | "$BIN" | grep -q 'new-game TT reset verification PASS'; then
+  echo "FAIL: ucinewgame must clear the shared TT and reset board/history" >&2; exit 1
+fi
+echo "PASS: ucinewgame shared-TT reset and board/history reset"
 if ! printf 'verifynull\nquit\n' | "$BIN" | grep -q 'null-move verification PASS'; then
   echo "FAIL: Java-compatible null-move state/reset/undo" >&2; exit 1
 fi

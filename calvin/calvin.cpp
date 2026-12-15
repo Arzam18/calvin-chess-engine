@@ -2841,6 +2841,19 @@ class UCIEngine {
     bool quit=false;
 
     void finish_search(){if(worker.joinable()){stop.store(true);worker.join();}}
+    void clear_parallel_history(){
+        // ParallelSearcher.clearHistory() clears the shared TT as well as each
+        // worker's private history/evaluation state. Searcher::clear_history()
+        // alone intentionally does not own the shared table.
+        tt.clear();
+        for(auto& searcher:searchers) searcher->clear_history();
+    }
+    void reset_new_game(){
+        finish_search();
+        pondering.store(false,std::memory_order_relaxed);
+        board.set_startpos();
+        clear_parallel_history();
+    }
     void rebuild_searchers(){
         searchers.clear(); threadBoards.clear();
         threadBoards.reserve(static_cast<size_t>(threads)); searchers.reserve(static_cast<size_t>(threads));
@@ -3113,7 +3126,7 @@ class UCIEngine {
     void command(const std::string& line){auto t=split(line);if(t.empty())return;const std::string& c=t[0];
         if(c=="uci"){std::cout<<"id name Calvin 6.1.1"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;std::cout<<"uciok"<<std::endl;}
         else if(c=="isready")std::cout<<"readyok"<<std::endl;
-        else if(c=="ucinewgame"){finish_search();pondering.store(false,std::memory_order_relaxed);board.set_startpos();for(auto& s:searchers)s->clear_history();}
+        else if(c=="ucinewgame"){reset_new_game();}
         else if(c=="position")set_position(t);
         else if(c=="go")go(t);
         else if(c=="stop")finish_search();
@@ -3129,6 +3142,7 @@ class UCIEngine {
         else if(c=="pretty"){prettyEnabled=!prettyEnabled;std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
         else if(c=="bench"){finish_search();run_bench_once(true);}
         else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<evaluate(board,a)<<std::endl;}
+        else if(c=="verify-newgame"){std::string reason;bool ok=verify_newgame_tt_reset(reason);std::cout<<"info string new-game TT reset verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifyaccum"){finish_search();std::string reason;bool ok=verify_accumulator_updates(reason);std::cout<<"info string NNUE accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifynull"){finish_search();std::string reason;bool ok=verify_null_move_semantics(reason);std::cout<<"info string null-move verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifydraw"){finish_search();std::string reason;bool ok=verify_repetition_semantics(reason);std::cout<<"info string repetition verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
@@ -3158,8 +3172,30 @@ class UCIEngine {
         }
 #endif
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verify-newgame, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;
+    }
+    bool verify_newgame_tt_reset(std::string& reason){
+        // Exercise the same reset path used by the UCI ucinewgame command.
+        constexpr uint64_t marker=0x6A09E667F3BCC909ULL;
+        tt.clear();
+        tt.store(marker,Move(0,1),123,45,5,BOUND_EXACT,0,false);
+        TTEntry entry{};
+        if(!tt.probe(marker,entry)){
+            reason="test entry was not readable before new-game reset";
+            return false;
+        }
+        reset_new_game();
+        if(tt.probe(marker,entry)){
+            reason="shared transposition-table entry survived ucinewgame reset";
+            return false;
+        }
+        if(board.fen()!="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"){
+            reason="ucinewgame did not restore the standard starting position";
+            return false;
+        }
+        reason="ucinewgame clears shared TT and worker histories and resets the board";
+        return true;
     }
 public:
     UCIEngine() { tt.resize(hashMb); rebuild_searchers(); }
@@ -3170,9 +3206,16 @@ public:
         const auto started=std::chrono::steady_clock::now();uint64_t totalNodes=0;
         for(const char* fen:CALVIN_BENCH_FENS){
             if(!board.set_fen(fen)){UCI_OUTPUT_ENABLED.store(previous,std::memory_order_relaxed);throw std::runtime_error("invalid built-in Bench FEN");}
-            *threadBoards[0]=board;searchers[0]->clear_history();tt.new_search();stop.store(false,std::memory_order_relaxed);
+            // Java Bench calls Search.clearHistory() before every FEN. With
+            // ParallelSearcher this clears the shared TT and worker histories.
+            clear_parallel_history();
+            *threadBoards[0]=board;stop.store(false,std::memory_order_relaxed);
             SearchLimits limits;limits.depth=10;
-            const auto result=searchers[0]->run(limits,true,std::chrono::steady_clock::now());totalNodes+=result.nodes;
+            const auto result=searchers[0]->run(limits,true,std::chrono::steady_clock::now());
+            totalNodes+=result.nodes;
+            // Java ParallelSearcher.search() advances TT age once after each
+            // completed search; the following Bench position clears it again.
+            tt.new_search();
         }
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
         UCI_OUTPUT_ENABLED.store(previous,std::memory_order_relaxed);

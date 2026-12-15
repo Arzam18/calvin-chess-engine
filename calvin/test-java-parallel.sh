@@ -82,6 +82,12 @@ def native_search(threads, fen, depth):
         raise RuntimeError(f'native search exited {p.returncode}: {err[-1000:]}')
     return out, err
 
+# ucinewgame must clear the shared TT as ParallelSearcher.clearHistory() does.
+newgame_out, _ = native_commands(['position fen 4k3/8/8/8/8/8/8/4K2R w - - 0 1', 'verify-newgame'])
+if not any('new-game TT reset verification PASS' in line for line in newgame_out):
+    raise AssertionError(f'native ucinewgame TT reset check failed: {newgame_out}')
+print('PASS: native ucinewgame clears shared TT and resets board/history')
+
 def validate_reduction(lines, label):
     thread_re = re.compile(r'^PARALLEL_THREAD (\d+) depth=(-?\d+) score=(-?\d+) move=(\S+) nodes=(\d+) seldepth=(\d+)$')
     result_re = re.compile(r'^PARALLEL_RESULT selected=(\d+) depth=(-?\d+) score=(-?\d+) move=(\S+) nodes=(\d+) seldepth=(\d+)$')
