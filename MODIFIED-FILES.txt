@@ -1,14 +1,11 @@
-Stage 6 changed/new files only (relative to the uploaded Calvin source archive):
+Calvin 6.1.1 — Stage 7 changed/new files only (relative to uploaded calvin-chess-engine-main.zip):
 
 MODIFIED-FILES.txt
 calvin/CHANGELOG.txt
-calvin/DEPTH-COMPARISON.md
 calvin/PORT-AUDIT.md
 calvin/README.md
-calvin/SYNTHETIC-DEPTH-COMPARISON.csv
 calvin/VERIFICATION.md
 calvin/calvin.cpp
-calvin/compare-depth.py
 calvin/test-native.sh
 
-All original Java source and test files are retained byte-for-byte unchanged. The official NNUE is absent from the uploaded source archive and is not included.
+All original Java production and test files are preserved byte-for-byte unchanged. The official NNUE is absent from the input and is not included. The temporary zero-weight verification fixture was deleted and is not included.
