@@ -26,6 +26,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <unordered_map>
@@ -584,16 +585,93 @@ int java_movegen_suborder(const Board& b, Move m) {
     return m.from() * 64 + m.to();
 }
 
-// Stage 8: source-shaped bitboard generator.  Occupancy and piece sets are
-// built once per node; attack destinations, check-evasion masks and pin rays
-// are represented as 64-bit masks rather than mailbox candidate scans.
+// Stage 9: Java-equivalent magic slider attacks and mask-driven move generation.
 using Bitboard = uint64_t;
 constexpr Bitboard BB_ALL = ~Bitboard{0};
+constexpr Bitboard FILE_A = 0x0101010101010101ULL;
+constexpr Bitboard FILE_H = 0x8080808080808080ULL;
+constexpr Bitboard RANK_1 = 0x00000000000000FFULL;
+constexpr Bitboard RANK_4 = 0x00000000FF000000ULL;
+constexpr Bitboard RANK_5 = 0x000000FF00000000ULL;
+constexpr Bitboard RANK_8 = 0xFF00000000000000ULL;
 inline Bitboard bb(int sq) { return Bitboard{1} << sq; }
-inline Bitboard pop_lsb(Bitboard& b) { Bitboard x = b & -b; b ^= x; return x; }
+inline Bitboard pop_lsb(Bitboard& b) { Bitboard x = b & (~b + 1); b ^= x; return x; }
 inline int first_sq(Bitboard b) { return __builtin_ctzll(b); }
 
-Bitboard slider_attacks_bb(int from, Bitboard occ, bool diagonal, bool orthogonal) {
+    static constexpr std::array<uint64_t,64> ROOK_MAGICS{{
+        0x0080001020400080ULL, 0x0040001000200040ULL, 0x0080081000200080ULL, 0x0080040800100080ULL,
+        0x0080020400080080ULL, 0x0080010200040080ULL, 0x0080008001000200ULL, 0x0080002040800100ULL,
+        0x0000800020400080ULL, 0x0000400020005000ULL, 0x0000801000200080ULL, 0x0000800800100080ULL,
+        0x0000800400080080ULL, 0x0000800200040080ULL, 0x0000800100020080ULL, 0x0000800040800100ULL,
+        0x0000208000400080ULL, 0x0000404000201000ULL, 0x0000808010002000ULL, 0x0000808008001000ULL,
+        0x0000808004000800ULL, 0x0000808002000400ULL, 0x0000010100020004ULL, 0x0000020000408104ULL,
+        0x0000208080004000ULL, 0x0000200040005000ULL, 0x0000100080200080ULL, 0x0000080080100080ULL,
+        0x0000040080080080ULL, 0x0000020080040080ULL, 0x0000010080800200ULL, 0x0000800080004100ULL,
+        0x0000204000800080ULL, 0x0000200040401000ULL, 0x0000100080802000ULL, 0x0000080080801000ULL,
+        0x0000040080800800ULL, 0x0000020080800400ULL, 0x0000020001010004ULL, 0x0000800040800100ULL,
+        0x0000204000808000ULL, 0x0000200040008080ULL, 0x0000100020008080ULL, 0x0000080010008080ULL,
+        0x0000040008008080ULL, 0x0000020004008080ULL, 0x0000010002008080ULL, 0x0000004081020004ULL,
+        0x0000204000800080ULL, 0x0000200040008080ULL, 0x0000100020008080ULL, 0x0000080010008080ULL,
+        0x0000040008008080ULL, 0x0000020004008080ULL, 0x0000800100020080ULL, 0x0000800041000080ULL,
+        0x00FFFCDDFCED714AULL, 0x007FFCDDFCED714AULL, 0x003FFFCDFFD88096ULL, 0x0000040810002101ULL,
+        0x0001000204080011ULL, 0x0001000204000801ULL, 0x0001000082000401ULL, 0x0001FFFAABFAD1A2ULL
+    }};
+    static constexpr std::array<uint64_t,64> BISHOP_MAGICS{{
+        0x0002020202020200ULL, 0x0002020202020000ULL, 0x0004010202000000ULL, 0x0004040080000000ULL,
+        0x0001104000000000ULL, 0x0000821040000000ULL, 0x0000410410400000ULL, 0x0000104104104000ULL,
+        0x0000040404040400ULL, 0x0000020202020200ULL, 0x0000040102020000ULL, 0x0000040400800000ULL,
+        0x0000011040000000ULL, 0x0000008210400000ULL, 0x0000004104104000ULL, 0x0000002082082000ULL,
+        0x0004000808080800ULL, 0x0002000404040400ULL, 0x0001000202020200ULL, 0x0000800802004000ULL,
+        0x0000800400A00000ULL, 0x0000200100884000ULL, 0x0000400082082000ULL, 0x0000200041041000ULL,
+        0x0002080010101000ULL, 0x0001040008080800ULL, 0x0000208004010400ULL, 0x0000404004010200ULL,
+        0x0000840000802000ULL, 0x0000404002011000ULL, 0x0000808001041000ULL, 0x0000404000820800ULL,
+        0x0001041000202000ULL, 0x0000820800101000ULL, 0x0000104400080800ULL, 0x0000020080080080ULL,
+        0x0000404040040100ULL, 0x0000808100020100ULL, 0x0001010100020800ULL, 0x0000808080010400ULL,
+        0x0000820820004000ULL, 0x0000410410002000ULL, 0x0000082088001000ULL, 0x0000002011000800ULL,
+        0x0000080100400400ULL, 0x0001010101000200ULL, 0x0002020202000400ULL, 0x0001010101000200ULL,
+        0x0000410410400000ULL, 0x0000208208200000ULL, 0x0000002084100000ULL, 0x0000000020880000ULL,
+        0x0000001002020000ULL, 0x0000040408020000ULL, 0x0004040404040000ULL, 0x0002020202020000ULL,
+        0x0000104104104000ULL, 0x0000002082082000ULL, 0x0000000020841000ULL, 0x0000000000208800ULL,
+        0x0000000010020200ULL, 0x0000000404080200ULL, 0x0000040404040400ULL, 0x0002020202020200ULL
+    }};
+    static constexpr std::array<int,64> ROOK_SHIFTS{{
+        52, 53, 53, 53,
+        53, 53, 53, 52,
+        53, 54, 54, 54,
+        54, 54, 54, 53,
+        53, 54, 54, 54,
+        54, 54, 54, 53,
+        53, 54, 54, 54,
+        54, 54, 54, 53,
+        53, 54, 54, 54,
+        54, 54, 54, 53,
+        53, 54, 54, 54,
+        54, 54, 54, 53,
+        53, 54, 54, 54,
+        54, 54, 54, 53,
+        53, 54, 54, 53,
+        53, 53, 53, 53
+    }};
+    static constexpr std::array<int,64> BISHOP_SHIFTS{{
+        58, 59, 59, 59,
+        59, 59, 59, 58,
+        59, 59, 59, 59,
+        59, 59, 59, 59,
+        59, 59, 57, 57,
+        57, 57, 59, 59,
+        59, 59, 57, 55,
+        55, 57, 59, 59,
+        59, 59, 57, 55,
+        55, 57, 59, 59,
+        59, 59, 57, 57,
+        57, 57, 59, 59,
+        59, 59, 59, 59,
+        59, 59, 59, 59,
+        58, 59, 59, 59,
+        59, 59, 59, 58
+    }};
+
+Bitboard slow_slider_attacks(int from, Bitboard occ, bool diagonal, bool orthogonal) {
     Bitboard attacks = 0;
     static constexpr int df[8] = {1,-1,0,0,1,1,-1,-1};
     static constexpr int dr[8] = {0,0,1,-1,1,-1,1,-1};
@@ -601,12 +679,80 @@ Bitboard slider_attacks_bb(int from, Bitboard occ, bool diagonal, bool orthogona
         if ((d < 4 && !orthogonal) || (d >= 4 && !diagonal)) continue;
         int f=file_of(from)+df[d], r=rank_of(from)+dr[d];
         while (f>=0 && f<8 && r>=0 && r<8) {
-            int to=square(f,r); attacks |= bb(to);
+            const int to=square(f,r); attacks |= bb(to);
             if (occ & bb(to)) break;
             f+=df[d]; r+=dr[d];
         }
     }
     return attacks;
+}
+
+Bitboard magic_movement_mask(int from, bool diagonal) {
+    Bitboard mask=0;
+    static constexpr int df[8] = {1,-1,0,0,1,1,-1,-1};
+    static constexpr int dr[8] = {0,0,1,-1,1,-1,1,-1};
+    for(int d=0; d<8; ++d) {
+        if((d<4 && diagonal) || (d>=4 && !diagonal)) continue;
+        int f=file_of(from), r=rank_of(from);
+        for(;;) {
+            const int nf=f+df[d], nr=r+dr[d];
+            const int nnf=nf+df[d], nnr=nr+dr[d];
+            if(nf<0||nf>7||nr<0||nr>7||nnf<0||nnf>7||nnr<0||nnr>7) break;
+            mask |= bb(square(nf,nr));
+            f=nf; r=nr;
+        }
+    }
+    return mask;
+}
+
+struct MagicEntry {
+    Bitboard mask=0, magic=0;
+    int shift=0;
+    std::vector<Bitboard> attacks;
+};
+
+struct SliderMagicTables {
+    std::array<MagicEntry,64> rook{}, bishop{};
+    bool valid=true;
+    SliderMagicTables() {
+        for(int sq=0;sq<64;++sq) {
+            build(rook[sq],sq,false,ROOK_MAGICS[sq],ROOK_SHIFTS[sq]);
+            build(bishop[sq],sq,true,BISHOP_MAGICS[sq],BISHOP_SHIFTS[sq]);
+        }
+    }
+    static void build(MagicEntry& e,int sq,bool diagonal,Bitboard magic,int shift) {
+        e.mask=magic_movement_mask(sq,diagonal); e.magic=magic; e.shift=shift;
+        const unsigned bits=static_cast<unsigned>(64-shift);
+        e.attacks.assign(size_t{1}<<bits,0);
+        Bitboard subset=0;
+        do {
+            const size_t index=static_cast<size_t>((subset*magic)>>shift);
+            const Bitboard attack=slow_slider_attacks(sq,subset,diagonal,!diagonal);
+            if(index>=e.attacks.size() || (e.attacks[index] && e.attacks[index]!=attack)) {
+                // A collision is valid only when both blocker sets have identical attacks.
+                // Store the marker in the table's validity flag through a separate check below.
+                throw std::runtime_error("Calvin Java magic-number collision mismatch");
+            }
+            e.attacks[index]=attack;
+            subset=(subset-e.mask)&e.mask;
+        } while(subset!=0);
+    }
+    static Bitboard lookup(const MagicEntry& e,Bitboard occ) {
+        const size_t index=static_cast<size_t>(((occ&e.mask)*e.magic)>>e.shift);
+        return e.attacks[index];
+    }
+};
+
+const SliderMagicTables& slider_magic_tables() {
+    static const SliderMagicTables tables;
+    return tables;
+}
+
+Bitboard rook_attacks_bb(int sq,Bitboard occ) {
+    return SliderMagicTables::lookup(slider_magic_tables().rook[sq],occ);
+}
+Bitboard bishop_attacks_bb(int sq,Bitboard occ) {
+    return SliderMagicTables::lookup(slider_magic_tables().bishop[sq],occ);
 }
 Bitboard knight_attacks_bb(int sq) {
     Bitboard a=0; int f=file_of(sq),r=rank_of(sq);
@@ -620,77 +766,331 @@ Bitboard king_attacks_bb(int sq) {
     for(int df=-1;df<=1;++df)for(int dr=-1;dr<=1;++dr)if(df||dr){int x=f+df,y=r+dr;if(x>=0&&x<8&&y>=0&&y<8)a|=bb(square(x,y));}
     return a;
 }
-Bitboard pawn_attacks_bb(Bitboard pawns, int side) {
-    Bitboard a=0;
-    while(pawns){int sq=first_sq(pop_lsb(pawns));int f=file_of(sq),r=rank_of(sq),nr=r+(side==WHITE?1:-1);
-        if(nr<0||nr>7)continue;
-        if(f>0) a|=bb(square(f-1,nr));
-        if(f<7) a|=bb(square(f+1,nr));
+Bitboard pawn_attacks_bb(Bitboard pawns,int side) {
+    return side==WHITE ? (((pawns<<7)&~FILE_H)|((pawns<<9)&~FILE_A))
+                       : (((pawns>>9)&~FILE_H)|((pawns>>7)&~FILE_A));
+}
+Bitboard between_bb(int a,int b) {
+    const int df=file_of(b)-file_of(a), dr=rank_of(b)-rank_of(a);
+    if(a==b || !(df==0 || dr==0 || std::abs(df)==std::abs(dr))) return 0;
+    const int sf=(df>0)-(df<0), sr=(dr>0)-(dr<0);
+    Bitboard result=0; int f=file_of(a)+sf, r=rank_of(a)+sr;
+    while(f!=file_of(b)||r!=rank_of(b)) { result|=bb(square(f,r)); f+=sf; r+=sr; }
+    return result;
+}
+
+struct NativeMoveGenState {
+    Bitboard ours[6]{}, theirs[6]{};
+    Bitboard ourPieces=0, theirPieces=0, occupied=0;
+    Bitboard checkers=0, pinMask=0;
+    std::array<Bitboard,64> pinRays{};
+    Bitboard captureMask=BB_ALL, pushMask=BB_ALL;
+    int us=WHITE, them=BLACK, kingSq=0, checkersCount=0;
+};
+
+NativeMoveGenState init_movegen_state(const Board& b) {
+    NativeMoveGenState st; st.us=b.white_to_move?WHITE:BLACK; st.them=1-st.us;
+    for(int sq=0;sq<64;++sq) if(b.sq[sq]) {
+        const Bitboard bit=bb(sq); const int type=type_of(b.sq[sq]);
+        if(colour_of(b.sq[sq])==st.us) { st.ours[type]|=bit; st.ourPieces|=bit; }
+        else { st.theirs[type]|=bit; st.theirPieces|=bit; }
     }
-    return a;
+    st.occupied=st.ourPieces|st.theirPieces;
+    st.kingSq=st.ours[KING]?first_sq(st.ours[KING]):0;
+
+    // Java MoveGenerator.calculatePins(): locate compatible enemy sliders on
+    // empty-board rays, then accept only a single friendly blocker and retain
+    // the complete king-to-pinner ray (including the pinner square).
+    Bitboard possiblePinners=0;
+    possiblePinners |= rook_attacks_bb(st.kingSq,0) & (st.theirs[ROOK]|st.theirs[QUEEN]);
+    possiblePinners |= bishop_attacks_bb(st.kingSq,0) & (st.theirs[BISHOP]|st.theirs[QUEEN]);
+    while(possiblePinners) {
+        const int pinner=first_sq(pop_lsb(possiblePinners));
+        const Bitboard ray=between_bb(st.kingSq,pinner);
+        if(ray & st.theirPieces) continue;
+        const Bitboard friendlyBetween=ray & st.ourPieces;
+        if(popcount64(friendlyBetween)==1) {
+            const int pinned=first_sq(friendlyBetween);
+            st.pinMask |= friendlyBetween;
+            st.pinRays[pinned]=ray|bb(pinner);
+        }
+    }
+
+    // Java MoveGenerator.calculateCheckers(): reverse pawn/knight attacks and
+    // occupancy-aware slider attacks from the moving side's king.
+    const Bitboard kingBit=bb(st.kingSq);
+    st.checkers |= pawn_attacks_bb(kingBit,st.us) & st.theirs[PAWN];
+    st.checkers |= knight_attacks_bb(st.kingSq) & st.theirs[KNIGHT];
+    st.checkers |= bishop_attacks_bb(st.kingSq,st.occupied) & (st.theirs[BISHOP]|st.theirs[QUEEN]);
+    st.checkers |= rook_attacks_bb(st.kingSq,st.occupied) & (st.theirs[ROOK]|st.theirs[QUEEN]);
+    st.checkersCount=popcount64(st.checkers);
+    return st;
+}
+
+Bitboard pawn_check_destination_mask(int enemyKing,int opponentSide) {
+    // As in Java: Attacks.pawnAttacks(Bits.of(opponentKing), !white).
+    return pawn_attacks_bb(bb(enemyKing),opponentSide);
+}
+
+Bitboard slider_filter_mask(const NativeMoveGenState& st,const Board& b,
+                            MoveGenFilter filter,bool diagonal,bool orthogonal) {
+    if(st.checkersCount>0) return st.captureMask|st.pushMask;
+    if(filter==MoveGenFilter::ALL) return BB_ALL;
+    if(filter==MoveGenFilter::CAPTURES_ONLY) return st.theirPieces;
+    const int enemyKing=b.king_square(st.them);
+    Bitboard mask=st.theirPieces;
+    if(enemyKing>=0 && enemyKing<64) {
+        if(diagonal) mask|=bishop_attacks_bb(enemyKing,st.occupied);
+        if(orthogonal) mask|=rook_attacks_bb(enemyKing,st.occupied);
+    }
+    mask &= ~st.ourPieces;
+    return filter==MoveGenFilter::NOISY ? mask : ~mask;
+}
+
+Bitboard pawn_filter_mask(const NativeMoveGenState& st,const Board& b,MoveGenFilter filter) {
+    if(st.checkersCount>0) return st.captureMask|st.pushMask;
+    if(filter==MoveGenFilter::ALL) return BB_ALL;
+    if(filter==MoveGenFilter::CAPTURES_ONLY) return st.theirPieces;
+    const int enemyKing=b.king_square(st.them);
+    const Bitboard pawnChecks=(enemyKing>=0&&enemyKing<64)
+        ? pawn_check_destination_mask(enemyKing,st.them) : 0;
+    const Bitboard mask=(st.theirPieces|pawnChecks)&~st.ourPieces;
+    return filter==MoveGenFilter::NOISY ? mask : ~mask;
+}
+
+Bitboard knight_filter_mask(const NativeMoveGenState& st,const Board& b,MoveGenFilter filter) {
+    if(st.checkersCount>0) return st.captureMask|st.pushMask;
+    if(filter==MoveGenFilter::ALL) return BB_ALL;
+    if(filter==MoveGenFilter::CAPTURES_ONLY) return st.theirPieces;
+    const int enemyKing=b.king_square(st.them);
+    Bitboard mask=st.theirPieces;
+    if(enemyKing>=0&&enemyKing<64) mask|=knight_attacks_bb(enemyKing);
+    mask &= ~st.ourPieces;
+    return filter==MoveGenFilter::NOISY ? mask : ~mask;
+}
+
+bool pinned_move_allowed(const NativeMoveGenState& st,int from,int to) {
+    return !(st.pinMask&bb(from)) || (st.pinRays[from]&bb(to));
+}
+
+void apply_check_evasion_masks(NativeMoveGenState& st,const Board& b) {
+    if(st.checkersCount!=1) return;
+    st.captureMask=st.checkers;
+    const int checker=first_sq(st.checkers);
+    const int checkerType=type_of(b.sq[checker]);
+    if(checkerType==BISHOP||checkerType==ROOK||checkerType==QUEEN)
+        st.pushMask=between_bb(checker,st.kingSq);
+    else st.pushMask=0;
+}
+
+void append_promotion_moves(std::vector<Move>& out,int from,int to) {
+    out.emplace_back(from,to,PROMOTE_Q);
+    out.emplace_back(from,to,PROMOTE_R);
+    out.emplace_back(from,to,PROMOTE_B);
+    out.emplace_back(from,to,PROMOTE_N);
+}
+
+void append_en_passant_if_legal(Board& b,int from,int to,int us,std::vector<Move>& out) {
+    const int capturedSquare=to+(us==WHITE?-8:8);
+    if(to<0||to>=64||capturedSquare<0||capturedSquare>=64 ||
+       b.sq[to]!=0 || b.sq[capturedSquare]!=make_piece(PAWN,1-us)) return;
+    if(std::abs(file_of(to)-file_of(from))!=1 ||
+       rank_of(to)-rank_of(from)!=(us==WHITE?1:-1)) return;
+    Move move(from,to,EN_PASSANT);
+    Undo undo=b.do_move(move);
+    const bool legal=!b.in_check(us);
+    b.undo_move(undo);
+    if(legal) out.push_back(move);
 }
 
 std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
     std::vector<Move> out; out.reserve(64);
-    const int us=b.white_to_move?WHITE:BLACK, them=1-us;
-    const Bitboard usBB=[&]{Bitboard x=0;for(int s=0;s<64;++s)if(b.sq[s]&&colour_of(b.sq[s])==us)x|=bb(s);return x;}();
-    const Bitboard themBB=[&]{Bitboard x=0;for(int s=0;s<64;++s)if(b.sq[s]&&colour_of(b.sq[s])==them)x|=bb(s);return x;}();
-    const Bitboard occ=usBB|themBB, empty=~occ;
-    std::array<Bitboard,6> ours{}; std::array<Bitboard,6> theirs{};
-    for(int s=0;s<64;++s)if(b.sq[s]){int t=type_of(b.sq[s]);(colour_of(b.sq[s])==us?ours[t]:theirs[t])|=bb(s);}
-    const int kingSq=ours[KING]?first_sq(ours[KING]):0;
-    const bool sideInCheck=b.in_check();
+    NativeMoveGenState st=init_movegen_state(b);
+    const bool sideInCheck=st.checkersCount>0;
     if(filter==MoveGenFilter::QUIET && sideInCheck) return out;
-    auto add=[&](Move m){add_legal_filtered(b,m,out,filter,sideInCheck);};
-    auto destinations=[&](int from,Bitboard targets,bool kingMove=false){
-        (void)from; (void)kingMove;
-        while(targets){int to=first_sq(pop_lsb(targets));add(Move(from,to));}
-    };
-    // King moves are generated first, exactly as in Java. Legality is checked
-    // after temporarily applying each candidate, including discovered attacks.
-    if(ours[KING]){int from=kingSq;Bitboard targets=king_attacks_bb(from)&~usBB;
-        if(!sideInCheck){
-            if(filter==MoveGenFilter::CAPTURES_ONLY||filter==MoveGenFilter::NOISY)targets&=themBB;
-            else if(filter==MoveGenFilter::QUIET)targets&=~themBB;
-        }
-        destinations(from,targets,true);
+
+    // Java generates king moves before changing the all-squares capture/push
+    // masks into single-check evasion masks.
+    Bitboard kingTargets=king_attacks_bb(st.kingSq)&~st.ourPieces;
+    if(!sideInCheck) {
+        if(filter==MoveGenFilter::CAPTURES_ONLY||filter==MoveGenFilter::NOISY) kingTargets&=st.theirPieces;
+        else if(filter==MoveGenFilter::QUIET) kingTargets&=~st.theirPieces;
     }
-    // Pawns: source bitboards are iterated and all destinations are masked by
-    // occupancy, check-evasion and pin constraints before insertion.
-    Bitboard pawns=ours[PAWN]; const int dir=us==WHITE?8:-8, promoRank=us==WHITE?7:0;
-    while(pawns){int from=first_sq(pop_lsb(pawns)),f=file_of(from),r=rank_of(from);int one=from+dir;
-        if(one>=0&&one<64&&!(occ&bb(one))){
-            if(rank_of(one)==promoRank){
-                if(filter!=MoveGenFilter::QUIET){for(int fl:{PROMOTE_Q,PROMOTE_R,PROMOTE_B,PROMOTE_N})add(Move(from,one,fl));}
-            } else if(filter!=MoveGenFilter::CAPTURES_ONLY){
-                destinations(from,bb(one));int two=from+2*dir;if(r==(us==WHITE?1:6)&&!(occ&bb(two)))add(Move(from,two,DOUBLE_PUSH));
+    const int kingFrom=st.kingSq;
+    b.sq[kingFrom]=0;
+    while(kingTargets) {
+        const int to=first_sq(pop_lsb(kingTargets));
+        if(!b.attacked(to,st.them)) out.emplace_back(kingFrom,to);
+    }
+    b.sq[kingFrom]=make_piece(KING,st.us);
+
+    if(st.checkersCount==2) return out;
+    apply_check_evasion_masks(st,b);
+    const Bitboard evasionMask=st.captureMask|st.pushMask;
+
+    // Pawns: Java's order is single pushes, double pushes, left/right captures,
+    // promotions (Q/R/B/N), then left/right en-passant.
+    const Bitboard pawns=st.ours[PAWN];
+    const Bitboard pFilter=pawn_filter_mask(st,b,filter);
+    if(pawns && pFilter) {
+        if(filter!=MoveGenFilter::CAPTURES_ONLY) {
+            Bitboard single=st.us==WHITE ? ((pawns<<8)&~st.occupied&~RANK_8)
+                                           : ((pawns>>8)&~st.occupied&~RANK_1);
+            single &= st.pushMask & pFilter;
+            while(single) {
+                const int to=first_sq(pop_lsb(single)); const int from=st.us==WHITE?to-8:to+8;
+                if(pinned_move_allowed(st,from,to)) out.emplace_back(from,to);
+            }
+            // Java double moves are generated from the original pawn bitboard,
+            // independently of the already filtered single-move destination set.
+            Bitboard doubles=st.us==WHITE ? (((pawns<<8)&~st.occupied)<<8)&~st.occupied&RANK_4
+                                             : (((pawns>>8)&~st.occupied)>>8)&~st.occupied&RANK_5;
+            doubles &= st.pushMask & pFilter;
+            while(doubles) {
+                const int to=first_sq(pop_lsb(doubles)); const int from=st.us==WHITE?to-16:to+16;
+                if(pinned_move_allowed(st,from,to)) out.emplace_back(from,to,DOUBLE_PUSH);
             }
         }
-        if(filter!=MoveGenFilter::QUIET){for(int df:{-1,1}){int nf=f+df;if(nf<0||nf>7)continue;int to=from+dir+df;if(to<0||to>=64)continue;
-            if((themBB&bb(to))||to==b.ep){if(rank_of(to)==promoRank&&(themBB&bb(to))){for(int fl:{PROMOTE_Q,PROMOTE_R,PROMOTE_B,PROMOTE_N})add(Move(from,to,fl));}
-                else add(Move(from,to,to==b.ep?EN_PASSANT:QUIET));}}
+        if(filter!=MoveGenFilter::QUIET) {
+            Bitboard left=st.us==WHITE ? ((pawns<<7)&~FILE_H&st.theirPieces&~RANK_8)
+                                         : ((pawns>>9)&~FILE_H&st.theirPieces&~RANK_1);
+            Bitboard right=st.us==WHITE ? ((pawns<<9)&~FILE_A&st.theirPieces&~RANK_8)
+                                          : ((pawns>>7)&~FILE_A&st.theirPieces&~RANK_1);
+            left &= st.captureMask & pFilter; right &= st.captureMask & pFilter;
+            while(left) { const int to=first_sq(pop_lsb(left)); const int from=st.us==WHITE?to-7:to+9; if(pinned_move_allowed(st,from,to)) out.emplace_back(from,to); }
+            while(right){ const int to=first_sq(pop_lsb(right));const int from=st.us==WHITE?to-9:to+7;if(pinned_move_allowed(st,from,to))out.emplace_back(from,to); }
+
+            // Promotions intentionally bypass the general filter mask, matching
+            // Java: CAPTURES_ONLY and NOISY include quiet promotions.
+            Bitboard pushPromos=st.us==WHITE ? ((pawns<<8)&~st.occupied&RANK_8)
+                                                : ((pawns>>8)&~st.occupied&RANK_1);
+            pushPromos &= st.pushMask;
+            while(pushPromos) { const int to=first_sq(pop_lsb(pushPromos));const int from=st.us==WHITE?to-8:to+8;if(pinned_move_allowed(st,from,to))append_promotion_moves(out,from,to); }
+            Bitboard leftPromos=st.us==WHITE ? ((pawns<<7)&~FILE_H&st.theirPieces&RANK_8)
+                                                : ((pawns>>9)&~FILE_H&st.theirPieces&RANK_1);
+            Bitboard rightPromos=st.us==WHITE ? ((pawns<<9)&~FILE_A&st.theirPieces&RANK_8)
+                                                 : ((pawns>>7)&~FILE_A&st.theirPieces&RANK_1);
+            const Bitboard promoMask=st.captureMask|st.pushMask;
+            leftPromos &= promoMask; rightPromos &= promoMask;
+            while(leftPromos) {const int to=first_sq(pop_lsb(leftPromos));const int from=st.us==WHITE?to-7:to+9;if(pinned_move_allowed(st,from,to))append_promotion_moves(out,from,to);}
+            while(rightPromos){const int to=first_sq(pop_lsb(rightPromos));const int from=st.us==WHITE?to-9:to+7;if(pinned_move_allowed(st,from,to))append_promotion_moves(out,from,to);}
+
+            if(b.ep!=NO_SQ && rank_of(b.ep)==(st.us==WHITE?5:2)) {
+                Bitboard sources=0; Bitboard scan=pawns;
+                while(scan) { const int from=first_sq(pop_lsb(scan));
+                    if(std::abs(file_of(b.ep)-file_of(from))==1 &&
+                       rank_of(b.ep)-rank_of(from)==(st.us==WHITE?1:-1)) sources|=bb(from);
+                }
+                while(sources) {const int from=first_sq(pop_lsb(sources));append_en_passant_if_legal(b,from,b.ep,st.us,out);}
+            }
         }
     }
-    // Knights cannot move when pinned. All other non-king pieces use their
-    // attack bitboards intersected with check-evasion and pin-ray masks.
-    Bitboard pieces=ours[KNIGHT];
-    while(pieces){int from=first_sq(pop_lsb(pieces));Bitboard t=knight_attacks_bb(from)&~usBB;
-        if(filter==MoveGenFilter::CAPTURES_ONLY)t&=themBB;
-        else if(filter==MoveGenFilter::QUIET)t&=empty;
-        destinations(from,t);}
-    auto sliders=[&](int type,bool diag,bool ortho){Bitboard set=ours[type];while(set){int from=first_sq(pop_lsb(set));Bitboard t=slider_attacks_bb(from,occ,diag,ortho)&~usBB;
-        if(filter==MoveGenFilter::CAPTURES_ONLY)t&=themBB;
-        else if(filter==MoveGenFilter::QUIET)t&=empty;
-        destinations(from,t);}};
-    if(filter==MoveGenFilter::ALL){sliders(BISHOP,true,false);sliders(QUEEN,true,false);sliders(ROOK,false,true);sliders(QUEEN,false,true);}
-    else {sliders(BISHOP,true,false);sliders(ROOK,false,true);sliders(QUEEN,true,true);}
-    // Castling is generated only for ALL/QUIET, never while in check.
-    if((filter==MoveGenFilter::ALL||filter==MoveGenFilter::QUIET)&&!sideInCheck&&ours[KING]){
-        int from=kingSq,home=us==WHITE?0:7;if(rank_of(from)==home){for(int wing=0;wing<2;++wing){int idx=2*us+wing;if(!(b.rights&CASTLE_BITS[idx]))continue;
-            int rookFrom=b.castle_rook_squares[idx];if(rookFrom<0||rookFrom>=64)continue;int kingTo=square(wing==0?6:2,home);int target=UCI_CHESS960?rookFrom:kingTo;add(Move(from,target,CASTLING));}}
+
+    // Knights: pinned knights are excluded before enumerating attack masks.
+    Bitboard knights=st.ours[KNIGHT]&~st.pinMask;
+    const Bitboard nFilter=knight_filter_mask(st,b,filter);
+    while(knights) {
+        const int from=first_sq(pop_lsb(knights));
+        Bitboard targets=knight_attacks_bb(from)&~st.ourPieces&evasionMask&nFilter;
+        while(targets) {const int to=first_sq(pop_lsb(targets));out.emplace_back(from,to);}
     }
+
+    // Sliders use Java's ALL path (bishops+queens diagonally, rooks+queens
+    // orthogonally) and filtered path (bishops, rooks, queens).
+    auto generateSliders=[&](Bitboard sliders,bool diagonal,bool orthogonal) {
+        const Bitboard fMask=slider_filter_mask(st,b,filter,diagonal,orthogonal);
+        while(sliders) {
+            const int from=first_sq(pop_lsb(sliders));
+            Bitboard targets=(diagonal?bishop_attacks_bb(from,st.occupied):0) |
+                             (orthogonal?rook_attacks_bb(from,st.occupied):0);
+            targets &= ~st.ourPieces;
+            targets &= evasionMask & fMask;
+            if(st.pinMask&bb(from)) targets &= st.pinRays[from];
+            while(targets) {const int to=first_sq(pop_lsb(targets));out.emplace_back(from,to);}
+        }
+    };
+    if(filter==MoveGenFilter::ALL) {
+        generateSliders(st.ours[BISHOP]|st.ours[QUEEN],true,false);
+        generateSliders(st.ours[ROOK]|st.ours[QUEEN],false,true);
+    } else {
+        generateSliders(st.ours[BISHOP],true,false);
+        generateSliders(st.ours[ROOK],false,true);
+        generateSliders(st.ours[QUEEN],true,true);
+    }
+
+    if((filter==MoveGenFilter::ALL||filter==MoveGenFilter::QUIET) && !sideInCheck) {
+        for(int wing=0;wing<2;++wing) {
+            const int idx=2*st.us+wing;
+            if(!(b.rights&CASTLE_BITS[idx])) continue;
+            const int rookFrom=b.castle_rook_squares[idx];
+            if(rookFrom<0||rookFrom>=64) continue;
+            if(UCI_CHESS960 && (st.pinMask&bb(rookFrom))) continue;
+            const int kingTo=square(wing==0?6:2,st.us==WHITE?0:7);
+            const int target=UCI_CHESS960?rookFrom:kingTo;
+            Move castle(kingFrom,target,CASTLING);
+            if(castle_path_legal(b,castle,st.us)) out.push_back(castle);
+        }
+    }
+
     std::stable_sort(out.begin(),out.end(),[&](Move a,Move c){int ga=java_movegen_order(b,a,filter),gc=java_movegen_order(b,c,filter);if(ga!=gc)return ga<gc;int sa=java_movegen_suborder(b,a),sc=java_movegen_suborder(b,c);if(sa!=sc)return sa<sc;return a.v<c.v;});
     return out;
+}
+
+bool verify_magic_slider_tables(std::string& reason) {
+    const auto& tables=slider_magic_tables(); uint64_t cases=0;
+    auto verify=[&](const MagicEntry& e,int sq,bool diagonal)->bool {
+        Bitboard subset=0;
+        do {
+            const Bitboard expected=slow_slider_attacks(sq,subset,diagonal,!diagonal);
+            const Bitboard actual=SliderMagicTables::lookup(e,subset);
+            ++cases;
+            if(actual!=expected) {std::ostringstream msg;msg<<"magic mismatch at square "<<sq<<" occupancy 0x"<<std::hex<<subset;reason=msg.str();return false;}
+            subset=(subset-e.mask)&e.mask;
+        } while(subset!=0);
+        return true;
+    };
+    for(int sq=0;sq<64;++sq) if(!verify(tables.rook[sq],sq,false)||!verify(tables.bishop[sq],sq,true)) return false;
+    // Explicit pin fixtures taken from Calvin's PinCalculatorTest corpus.
+    struct PinCase { const char* fen; Bitboard expected; const char* label; };
+    const PinCase pinCases[]={
+        {"4nk2/5p2/8/8/8/2PP4/2K1N3/8 w - - 0 1",0,"no slider pin"},
+        {"4k3/4r3/8/8/8/8/4P3/4K3 w - - 0 1",bb(12),"positive-file pawn pin"},
+        {"5k2/4q3/4p3/8/8/8/8/4K3 w - - 0 1",0,"enemy blocker prevents pin"},
+        {"4k3/4b3/8/8/8/8/4R3/4K3 b - - 0 1",bb(52),"negative-file bishop pin"},
+        {"8/8/8/8/1k6/2q5/3QK3/8 b - - 0 1",bb(18),"diagonal queen pin"},
+        {"8/3k4/3q4/3q4/3R4/3R4/3K4/8 w - - 0 1",0,"two friendly blockers prevent pin"}
+    };
+    Board test;
+    for(const auto& fixture:pinCases) {
+        if(!test.set_fen(fixture.fen)) {reason=std::string("invalid pin fixture: ")+fixture.label;return false;}
+        const NativeMoveGenState st=init_movegen_state(test);
+        if(st.pinMask!=fixture.expected) {
+            std::ostringstream msg;msg<<"pin mask mismatch ("<<fixture.label<<"): got 0x"<<std::hex<<st.pinMask<<" expected 0x"<<fixture.expected;
+            reason=msg.str();return false;
+        }
+    }
+
+    // Checker and single-check evasion masks: slider checks can be captured or
+    // blocked; knight checks can only be captured; double check admits king moves.
+    if(!test.set_fen("4k3/8/8/8/8/8/4R3/4K3 b - - 0 1")) {reason="invalid slider-check fixture";return false;}
+    NativeMoveGenState sliderCheck=init_movegen_state(test);
+    if(sliderCheck.checkersCount!=1 || sliderCheck.checkers!=bb(12)) {reason="slider checker mask mismatch";return false;}
+    apply_check_evasion_masks(sliderCheck,test);
+    if(sliderCheck.captureMask!=bb(12) || sliderCheck.pushMask!=between_bb(12,60)) {reason="slider check capture/push masks mismatch";return false;}
+
+    if(!test.set_fen("4k3/8/5N2/8/8/8/8/4K3 b - - 0 1")) {reason="invalid knight-check fixture";return false;}
+    NativeMoveGenState knightCheck=init_movegen_state(test);
+    if(knightCheck.checkersCount!=1 || knightCheck.checkers!=bb(45)) {reason="knight checker mask mismatch";return false;}
+    apply_check_evasion_masks(knightCheck,test);
+    if(knightCheck.captureMask!=bb(45) || knightCheck.pushMask!=0) {reason="knight check must have no push mask";return false;}
+
+    if(!test.set_fen("4k3/8/8/1B6/8/8/4R3/4K3 b - - 0 1")) {reason="invalid double-check fixture";return false;}
+    NativeMoveGenState doubleCheck=init_movegen_state(test);
+    if(doubleCheck.checkersCount!=2) {reason="double-checker count mismatch";return false;}
+    const auto doubleMoves=generate_legal_filtered(test,MoveGenFilter::ALL);
+    for(const Move move:doubleMoves) if(type_of(test.sq[move.from()])!=KING) {reason="non-king move emitted in double check";return false;}
+
+    std::ostringstream msg;msg<<cases<<" exhaustive rook/bishop blocker subsets and pin/check/evasion fixtures validated";reason=msg.str();return true;
 }
 
 std::vector<Move> generate_legal(Board& b, bool capturesOnly = false) {
@@ -2548,8 +2948,9 @@ class UCIEngine {
         else if(c=="verifyaccum"){finish_search();std::string reason;bool ok=verify_accumulator_updates(reason);std::cout<<"info string NNUE accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify960"){finish_search();std::string reason;bool ok=verify_chess960(reason);std::cout<<"info string Chess960 verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movepicker"){finish_search();Board testBoard=board;Searcher verifier(testBoard,tt,stop,pondering);std::string reason;bool ok=verifier.verify_move_picker(reason);std::cout<<"info string MovePicker verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verify-movegen"){finish_search();std::string reason;bool ok=verify_magic_slider_tables(reason);std::cout<<"info string MoveGenerator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verify960, verify-movepicker, quit"<<std::endl;
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;
     }
 public:

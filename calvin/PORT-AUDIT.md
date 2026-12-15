@@ -1,4 +1,4 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 7)
+# Calvin 6.1.1 — Native Port Audit (Stage 9 current)
 
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
@@ -91,8 +91,8 @@ Stage 7 changes the native search path rather than only changing its advertised 
 
 ### Search and move ordering
 
-- Complete the direct translation of Java's bitboard-mask `MoveGenerator` (checks, pins, pin rays, capture/push masks, and attack-mask generation). Stage 7 implements filter-specific stage-deferred candidate generation and Java's direct-check noisy semantics, but still walks native piece candidates and validates with make/unmake rather than using Java's bitboard-mask algorithm.
-- Verify exact generated move ordering and each picker stage against the Java runtime on a broad legal-position corpus. The Stage 7 diagnostic verifies set/partition membership and duplicate handling, not exact per-stage array order or score-by-score parity.
+- Stage 9 now translates Java's magic slider lookup, checker/evasion masks, pin masks and pin-ray filtering. The native board remains mailbox-backed and reconstructs bitboards once per generation call; exact Java runtime differential testing of all generator edge cases and emitted array order is still outstanding.
+- Verify exact generated move ordering and each picker stage against the Java runtime on a broad legal-position corpus. The Stage 9 implementation uses Java's source-derived generation groups and bit-order conventions, but the existing move-picker diagnostic verifies set/partition membership and duplicate handling, not exact Java per-stage array order or score-by-score parity.
 - Differentially audit every branch of Java `Searcher.java` against native `search()`/`qsearch()`, including null-move verification state, TT bounds/depth/PV use, singular extensions, LMR re-searches, history updates, fail-high/fail-low handling, node accounting and all search-stack entries.
 - Verify the 129 tunables' resulting behavior with paired parameter perturbations and matched searches. The options and formula references are present, but this is not proof that every branch computes identical results to Java.
 - Compare Lazy SMP worker lifecycle, stop propagation, root move/node aggregation and result selection against Java `ParallelSearcher`.
@@ -191,3 +191,30 @@ This is a bitboard-based candidate generator, **not yet an exact port of Java `M
 The uploaded source has no official `calvin1024_8b.nnue`. Host checks used a temporary zero-weight network fixture of the expected minimum size, embedded only into the test executable; it is not included in the source package. The fixture makes the engine start for mechanics testing but cannot establish real evaluation parity. The stock `test-native.sh` Java-evaluation parity section was therefore not claimed as passed. No Android build, AArch64 disassembly, DroidFish launch, Galaxy A16 benchmark, Java-vs-native search differential or playing-strength equivalence is claimed.
 
 **Stage 8 decision:** candidate generation is now bitboard-based and the listed host mechanics regressions pass. Calvin is still not a fully ported or strength-validated engine. Continue with Stage 9: Java-equivalent magic attack tables, checker/evasion masks, pin-ray handling and exact Java runtime move-generation differential.
+
+
+## Stage 9 update — magic attacks, checker/evasion masks and pin-ray generation
+
+Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived magic slider tables and the Java MoveGenerator's mask-driven legality process:
+
+- Imported the exact 64-entry rook/bishop magic multipliers and shifts from `movegen/Attacks.java`. The native code recreates the edge-excluding occupancy masks and initializes per-square blocker-subset attack tables with the same multiplication/shift indexing.
+- Added exhaustive table validation against a separate directional ray walker. `verify-movegen` checked 107,648 rook/bishop blocker subsets.
+- Added the Java pin algorithm: empty-board slider rays locate possible pinners; enemy blockers invalidate a pinner; exactly one friendly blocker marks a pinned piece and stores the between-squares-plus-pinner ray.
+- Added pawn/knight/slider checker masks and Java single-check capture/push evasion masks. Double check returns only king moves.
+- Added destination masks for `ALL`, `NOISY`, `QUIET` and `CAPTURES_ONLY`, including Java's direct-check destination semantics for pawns, knights and sliders. Ordinary non-king moves use the check and pin masks without per-candidate make/unmake. En-passant keeps make/unmake king-safety testing; king moves and castling use attack/path checks.
+- Preserved Java-shaped generation groups, LSB source/destination iteration and existing final stable ordering. Exact Java runtime move-array ordering has not yet been differentially certified.
+- Fixed wraparound en-passant candidates by checking destination file adjacency and rank, and by verifying the captured pawn square.
+
+### Stage 9 verification actually run
+
+- Warning-clean GCC C++17 host build: `-std=c++17 -O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic`.
+- `verify-movegen`: 107,648 exhaustive magic blocker-subset lookups matched the independent ray-attack implementation.
+- Six standard perft totals passed: 197,281; 97,862; 43,238; 9,467; 62,379; and 89,890 at the documented depths.
+- `verify-movepicker` passed on start position, Kiwipete, in-check evasions, promotions and discovered-check semantics.
+- Stage 8 make/unmake generator vs Stage 9 mask generator: legal move sets matched in 800 randomized positions across 20 games (up to 40 plies per game). This cross-check is useful but is not Java runtime differential testing.
+- 42 FENs extracted from the original Java `PinCalculatorTest`, `CheckTest` and `PseudoLegalTest` sources matched Stage 8/Stage 9 legal move sets. Explicit Stage 9 self-tests also cover six pin fixtures, single slider/knight check masks and double-check king-only generation.
+- The full ASan/UBSan mechanics suite passed with leak detection and halt-on-error enabled; it covered six perft cases, UCI/options/SPSA, accumulator, Chess960, five MovePicker fixtures and magic/pin/check/evasion verification.
+- Official NNUE is absent; a temporary all-zero sidecar was used only to start the native executable for mechanics tests and was removed from the deliverables. No evaluation or strength claims follow from that fixture.
+- No Java runtime differential harness, Android NDK build, AArch64 disassembly, DroidFish runtime or Galaxy A16 performance test was run.
+
+**Stage 9 decision:** the Java-derived magic, checker/evasion and pin-ray generation core is implemented and the listed host tests pass. Calvin remains incomplete: search/Lazy SMP parity, remaining utilities, official NNUE parity, Android/device verification and playing-strength comparison remain open.

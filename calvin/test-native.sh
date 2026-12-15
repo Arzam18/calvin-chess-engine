@@ -73,6 +73,10 @@ run_picker_check "Kiwipete" 'position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q
 run_picker_check "in-check evasions" 'position fen 4k3/8/8/8/8/8/4R3/4K3 b - - 0 1'
 run_picker_check "promotion stages" 'position fen 8/P7/8/8/8/8/7p/4k2K w - - 0 1'
 run_picker_check "discovered-check filter semantics" 'position fen 4k3/8/8/8/4B3/8/8/K3R3 w - - 0 1'
+if ! printf 'verify-movegen\nquit\n' | "$BIN" | grep -q 'MoveGenerator verification PASS: 107648 exhaustive rook/bishop blocker subsets'; then
+  echo "FAIL: Java magic slider-table exhaustive verification" >&2; exit 1
+fi
+echo "PASS: Java magic rook/bishop tables (107,648 blocker subsets)"
 # Exact Java-vs-native network parity cases recorded from this source snapshot.
 for spec in \
   'startpos|29' \

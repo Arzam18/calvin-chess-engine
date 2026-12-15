@@ -100,3 +100,15 @@ Stage 8 — bitboard-based candidate generation — 15 December 2026
 - Host regression: six standard perft totals passed; MovePicker filters passed on five fixtures; accumulator mechanics, Chess960, UCI 6.1.1 identity, 134 options, 129 SPSA rows, data-debugger and go-perft checks passed using a temporary zero-weight network fixture.
 - Differential comparison against the Stage 7 executable passed on 38 sampled legal positions. ASan/UBSan passed perft, MovePicker, accumulator and Chess960 smoke checks.
 - The official NNUE is absent. The synthetic fixture cannot establish evaluation parity; official-network parity, Java runtime differential, Android NDK build, A16 DroidFish runtime and search/strength equivalence remain unverified.
+
+
+Stage 9 — Java magic attack tables and mask-driven legal move generation — 15 December 2026
+
+- Imported Calvin Java's 64 rook and 64 bishop magic multipliers and per-square shifts. Recreated its edge-excluding blocker masks and subset-indexed attack tables in C++.
+- Added exhaustive `verify-movegen` checking of all 107,648 rook/bishop blocker subsets against an independent ray-attack implementation.
+- Translated Java's checker masks, double-check king-only path, single-check capture/push evasion masks, pinned-piece detection and pin-ray restrictions.
+- Reworked pawn, knight and sliding move generation to use destination/filter/evasion/pin bitmasks. Ordinary non-king candidates no longer require make/unmake legality tests. En-passant retains make/unmake king-safety validation; king moves and castling use attack/path checks.
+- Preserved Java-style move categories and generation grouping. Added en-passant file/rank/captured-pawn validation to prevent wraparound candidates.
+- Six standard perft counts passed; `verify-movepicker` passed on five fixtures; 800 randomized legal positions across 20 games matched the Stage 8 reference generator's legal move sets; 42 FENs from Java pin/check/pseudo-legal test sources also matched.
+- The full ASan/UBSan mechanics suite passed with leak detection enabled. A temporary zero-weight network sidecar was used only to run mechanics checks and is not part of the source archive. Official NNUE parity, exact Java runtime move-order differential, Android NDK build, A16 DroidFish testing, search parity and playing-strength equivalence remain unverified.
+- Calvin remains under active porting; Stage 9 is not a full-port completion claim.

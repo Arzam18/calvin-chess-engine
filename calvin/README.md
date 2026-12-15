@@ -1,19 +1,23 @@
-# Calvin 6.1.1 — Native C++ Port (Stage 6)
+# Calvin 6.1.1 — Native C++ Port (Stage 9)
 
-The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project is retained at its original paths and is unchanged.
+The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project is retained at its original paths and has not been modified.
 
 ## Current status
 
-Stage 6 continues the native search and utility port under the requested Calvin 6.1.1 engine identity:
+Stage 9 translates the core of Calvin Java's optimized move-generation algorithm into the native C++ implementation:
 
-- Calvin's transposition table now uses the original four-entry bucket scheme, the 16-byte two-`uint64_t` entry encoding, Java's 32-bit Zobrist key matching/indexing and replacement policy, and Java-compatible mate-score normalization.
-- All 129 `EngineConfig` tunables are exposed through UCI `option` declarations and `setoption`; `params` emits the matching SPSA rows. Their values are connected to the native search/evaluation/time-management call sites.
-- Added `threats`, `params`, `hashfull`, `fen`, `display`/`d`, `pretty` toggle, `go perft`, sorted perft divide output, and the Java 50-position `bench` suite (including the three-run startup behavior).
-- Added the Java `scoredata` training-data scoring workflow with 20 workers, 64 MB per-worker TT, soft/hard node limits, 30-second search cap, 10,000-row batches and resume offsets.
-- Added a portable `data-debugger <input> <output>` command implementing the Java data filter and flushing the final partial batch.
-- Corrected invalid-FEN handling so a failed `position fen` command does not replace the existing board.
+- Imports Calvin Java's 64 rook and 64 bishop magic multipliers and their exact shifts.
+- Recreates Java's edge-excluding movement masks and blocker-subset attack tables; slider queries use occupancy-masked magic indexing instead of directional ray scans.
+- Computes side/type bitboards once per generation call, followed by Java-style checker masks, single-check capture/push evasion masks, pinned-piece masks and per-piece pin rays.
+- Generates king moves first with temporary king removal and opponent attack tests; double check returns only those legal king moves.
+- Uses Java-compatible pawn single/double pushes, captures, promotions, en-passant legality checks, knight/sliding attack masks, direct-check filter masks and castling restrictions.
+- Ordinary non-king moves are filtered by check-evasion and pin-ray masks rather than applying every candidate with make/unmake. En-passant still uses make/unmake king-safety validation because it can expose horizontal slider attacks; king moves and castling use attack/path checks.
+- Keeps the Stage 7 deferred PVS/quiescence move-picker stages, Java-style filter categories and Java-inspired stable generation ordering.
+- Adds `verify-movegen`, which checks all 107,648 rook/bishop blocker subsets against an independent directional ray-attack implementation.
 
-**This is still not a complete feature-for-feature or algorithm-for-algorithm port.** The native search still generates all legal moves before selecting among stages; it does not yet reproduce Java's lazy `MoveGenerator` filters and staged move arrays. The scoredata implementation still needs full Java differential testing (including the Java 15-second future timeout); actual Pretty terminal rendering and the remaining SAN/PGN and standalone utility facilities are not fully ported. Full branch-by-branch search equivalence and Lazy SMP scheduling equivalence are not proven. See [`PORT-AUDIT.md`](PORT-AUDIT.md).
+The source-derived attack/pin/evasion implementation passes the listed standard perft cases, 800 randomized legal-position move-set comparisons, and 42 original Java move-generation test FENs against the Stage 8 make/unmake generator. Those comparisons are not a Java runtime comparison. Exact array ordering, all malformed-position edge semantics, and complete Java MoveGenerator differential testing remain open. The board itself is still mailbox-backed; side/type bitboards are reconstructed from its 64 squares at each generation call.
+
+**Calvin is still not a complete feature-for-feature, algorithm-for-algorithm, or strength-validated port.** Searcher/ParallelSearcher parity, all support utilities, official-network evaluation parity and Android/device testing remain outstanding. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 
@@ -44,14 +48,14 @@ The test script includes the recorded Java NNUE output parity expectations and t
 - UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus all 129 Java tunables.
 - UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `quit`.
 - Search: `depth`, `movetime`, `nodes`, `wtime`/`btime`, `winc`/`binc`, `infinite`, `ponder`, `searchmoves`, and `go perft <depth>`.
-- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verifyaccum`, `verify960`.
+- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verifyaccum`, `verify960`, `verify-movepicker`, `verify-movegen`.
 - Offline data filter: `calvin data-debugger <input-file> <output-file>`.
 
 `scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like the Java implementation. The `pretty` command/option currently preserves the toggle interface; the full Java ANSI console presentation remains outstanding.
 
 ## Android build
 
-The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The Stage 4 Android build was **not** run in this environment; the official network is also required. Do not treat host builds or sanitizer checks as Android verification.
+The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The Stage 9 Android build was **not** run in this environment; the official network is also required. Do not treat host builds or sanitizer checks as Android verification.
 
 ## Search comparison
 

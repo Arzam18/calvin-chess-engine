@@ -115,3 +115,34 @@ The generator now defers quiet generation until after good noisies and killers a
 - ASan/UBSan: passed startpos perft, Kiwipete perft, MovePicker and Chess960 smoke checks.
 
 The official network is missing from the uploaded source. Evaluation-parity checks that require the official NNUE were not run. A zero-weight fixture was used only to allow mechanics tests to execute; it is not part of the deliverables. This verification does not establish exact Java MoveGenerator parity, search parity, Android build/runtime, A16 performance or playing strength.
+
+
+## Stage 9 — Java magic attacks, checker/evasion masks and pin-ray generation
+
+**Date:** 15 December 2026  
+**Input:** uploaded Stage 8 complete-source archive.  
+**Engine identity:** `Calvin 6.1.1` unchanged.
+
+### Build and move-generation validation
+
+- GCC C++17 warning-enabled host compile passed with `-O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic`.
+- `verify-movegen` passed: 107,648 exhaustively enumerated rook/bishop blocker subsets returned the same attacks through Java's magic lookup indexing and the independent directional ray implementation.
+- Start-position perft depth 4: **197,281**.
+- Kiwipete depth 3: **97,862**.
+- En-passant endgame depth 4: **43,238**.
+- Promotion/castling position depth 3: **9,467**.
+- Perft-suite position 5 depth 3: **62,379**.
+- Perft-suite position 6 depth 3: **89,890**.
+- `verify-movepicker` passed on start position, Kiwipete, in-check/evasion, promotion and discovered-check fixtures.
+- Stage 8 reference vs Stage 9 native legal move sets matched at **800 randomized legal positions** (20 games, up to 40 plies each). Stage 8 is the previous make/unmake native generator; this does not substitute for a Java runtime comparison.
+- 42 original Java test FENs from `PinCalculatorTest`, `CheckTest` and `PseudoLegalTest` produced matching Stage 8/Stage 9 legal move sets.
+- `verify-movegen` additionally passed six pin-mask fixtures, slider and knight single-check masks/evasion masks, and double-check king-only generation.
+- ASan/UBSan full mechanics suite passed with leak detection and halt-on-error enabled; it covered the six perft cases, UCI/options/SPSA, accumulator, Chess960, MovePicker fixtures, and magic/pin/check/evasion verification.
+
+### Implementation and test qualifications
+
+The C++ implementation now imports Java's rook/bishop magic multipliers and shifts, recreates the Java edge-excluding masks and table indexing, calculates checkers, single-check capture/push masks, pinned pieces and pin rays, and masks ordinary non-king moves before emission. En-passant remains make/unmake validated; king moves and castling receive direct attack/path checks. The board is still mailbox-backed, with side/type bitboards rebuilt from its 64 squares for each generation call. Exact Java generated-array ordering and all special edge semantics are not yet runtime-differentially proven.
+
+A temporary all-zero network sidecar was used to execute the native host binary. It was not included in the source tree or archives and cannot establish NNUE output parity or playing strength. The official `calvin1024_8b.nnue` is still absent. Android NDK r27c/API24 compilation, AArch64 ELF/disassembly, DroidFish installation and Samsung Galaxy A16 runtime/performance were not tested.
+
+**Stage 9 decision:** the move-generation algorithm has advanced substantially and the listed host mechanics tests passed. The full Calvin port remains incomplete because search/parallel-search parity, residual utilities, official-network parity and Android/device validation remain open.
