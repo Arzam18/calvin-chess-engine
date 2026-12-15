@@ -135,15 +135,37 @@ struct Zobrist {
     uint64_t piece[13][64]{};
     uint64_t side = 0;
     uint64_t castle[16]{};
+    // The Java source hashes castling availability only, not Chess960 rook squares.
+    // Keep this compatibility array zeroed rather than consuming extra RNG values.
     uint64_t castleRook[4][64]{};
-    uint64_t ep[8]{};
+    uint64_t ep[9]{};
     Zobrist() {
-        uint64_t x = 0x6a09e667f3bcc909ULL;
-        auto next = [&]() { x += 0x9e3779b97f4a7c15ULL; uint64_t z=x; z=(z^(z>>30))*0xbf58476d1ce4e5b9ULL; z=(z^(z>>27))*0x94d049bb133111ebULL; return z^(z>>31); };
-        for (auto& row : piece) for (auto& v : row) v = next();
-        side = next(); for (auto& v : castle) v = next();
-        for(auto& row:castleRook)for(auto& v:row)v=next();
-        for (auto& v : ep) v = next();
+        // Reproduce java.util.Random(18061995).nextLong() exactly. In particular,
+        // Java's second next(32) is a signed int promoted to long before addition.
+        constexpr uint64_t multiplier = 0x5DEECE66DULL;
+        constexpr uint64_t addend = 0xBULL;
+        constexpr uint64_t mask = (1ULL << 48) - 1;
+        uint64_t seed = (18061995ULL ^ multiplier) & mask;
+        auto next32 = [&]() -> uint32_t {
+            seed = (seed * multiplier + addend) & mask;
+            return static_cast<uint32_t>(seed >> 16);
+        };
+        auto nextLong = [&]() -> uint64_t {
+            const int32_t high = static_cast<int32_t>(next32());
+            const int32_t low = static_cast<int32_t>(next32());
+            const uint64_t highPart = static_cast<uint64_t>(static_cast<uint32_t>(high)) << 32;
+            return highPart + static_cast<uint64_t>(static_cast<int64_t>(low));
+        };
+        // Java Key initializes in [square][colour][piece-type] order.
+        for (int sq = 0; sq < 64; ++sq) {
+            for (int type = PAWN; type <= KING; ++type) {
+                piece[make_piece(type, WHITE)][sq] = nextLong();
+                piece[make_piece(type, BLACK)][sq] = nextLong();
+            }
+        }
+        for (auto& value : castle) value = nextLong();
+        for (auto& value : ep) value = nextLong();
+        side = nextLong();
     }
 };
 Zobrist Z;
@@ -293,13 +315,19 @@ public:
             const uint64_t pieceKey=Z.piece[pc][s];
             key ^= pieceKey;
             if(type==PAWN) pawn_key ^= pieceKey;
-            else if(type!=KING) non_pawn_keys[side] ^= pieceKey;
+            else non_pawn_keys[side] ^= pieceKey; // Java includes kings in its non-pawn correction keys.
         }
-        if(!white_to_move) key^=Z.side;
-        key ^= Z.castle[rights&15];
-        for(int idx=0;idx<4;++idx)if((rights&CASTLE_BITS[idx])&&castle_rook_squares[idx]>=0)
-            key^=Z.castleRook[idx][castle_rook_squares[idx]];
-        if(ep!=NO_SQ) key ^= Z.ep[file_of(ep)];
+        // Match Java Key.generateKey(): white-to-move toggles SIDE_TO_MOVE;
+        // castling bits are remapped to Java's WK/WQ/BK/BQ flag layout; and
+        // the no-en-passant state uses EN_PASSANT_FILE[0].
+        if(white_to_move) key^=Z.side;
+        int javaCastleFlags=0;
+        if(rights&CASTLE_BITS[CASTLE_WK]) javaCastleFlags|=0x04;
+        if(rights&CASTLE_BITS[CASTLE_WQ]) javaCastleFlags|=0x08;
+        if(rights&CASTLE_BITS[CASTLE_BK]) javaCastleFlags|=0x01;
+        if(rights&CASTLE_BITS[CASTLE_BQ]) javaCastleFlags|=0x02;
+        key ^= Z.castle[javaCastleFlags];
+        key ^= Z.ep[ep==NO_SQ?0:file_of(ep)+1];
     }
 
     int king_square(int colour) const {
@@ -1869,6 +1897,7 @@ private:
             if(stand>alpha)alpha=stand;
         }
         int bestScore=check?-INF:stand;
+        Move qBestMove{};
         const int futilityScore=bestScore+tunable_value("QsFpMargin",116);
         SearchMovePicker movePicker(*this, board, ply, hash, check, true);
         int moveCount=0;
@@ -1904,6 +1933,7 @@ private:
             if(score>bestScore)bestScore=score;
             if(score>alpha){
                 alpha=score;
+                qBestMove=m;
                 qBound=BOUND_EXACT;
                 if(alpha>=beta){qBound=BOUND_LOWER;break;}
             }
@@ -1913,7 +1943,7 @@ private:
             bestScore=(bestScore+beta)/2;
             qBound=BOUND_LOWER;
         }
-        if(!should_stop())tt.store(board.key,Move{},bestScore,rawStaticEval,0,qBound,ply,ttPv);
+        if(!should_stop())tt.store(board.key,qBestMove,bestScore,rawStaticEval,0,qBound,ply,ttPv);
         return bestScore;
     }
 
@@ -2998,6 +3028,15 @@ class UCIEngine {
         else if(c=="verify-movepicker"){finish_search();Board testBoard=board;Searcher verifier(testBoard,tt,stop,pondering);std::string reason;bool ok=verifier.verify_move_picker(reason);std::cout<<"info string MovePicker verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movegen"){finish_search();std::string reason;bool ok=verify_magic_slider_tables(reason);std::cout<<"info string MoveGenerator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
 #ifdef CALVIN_SEARCH_DEBUG
+        else if(c=="hashkeys"){
+            finish_search();
+            std::cout<<"HASH "
+                     <<std::hex<<std::setfill('0')<<std::setw(16)<<board.key<<" "
+                     <<std::setw(16)<<board.pawn_key<<" "
+                     <<std::setw(16)<<board.non_pawn_keys[WHITE]<<" "
+                     <<std::setw(16)<<board.non_pawn_keys[BLACK]
+                     <<std::dec<<std::setfill(' ')<<std::endl;
+        }
         else if(c=="verify-see"){
             finish_search();
             std::cout<<"SEE_BEGIN"<<std::endl;

@@ -1,9 +1,9 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 13 current)
+# Calvin 6.1.1 — Native Port Audit (Stage 14 current)
 
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
 **Native source layout:** flat `calvin/` directory; original Java project retained unchanged.  
-**Current milestone:** Stage 13; evaluation-dependent Java/C++ search parity remains unresolved.
+**Current milestone:** Stage 14; Java-compatible Zobrist keys and qsearch TT move storage have been corrected, but evaluation-dependent Java/C++ search parity remains unresolved.
 
 ## 1. Reference-source inventory
 
@@ -349,3 +349,39 @@ Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived ma
 - Stage 13 adds no changes to the original Java production or test source. No official NNUE is present; the all-zero and non-zero synthetic test networks are created in temporary directories and removed automatically.
 
 **Stage 13 decision:** the two search-history update paths and MovePicker quiet-state bookkeeping are now closer to Java, and SEE threshold behavior matches across the tested corpus. Evaluation-dependent search still differs on all four diagnostic positions, so full Searcher parity, official-network parity, strength equivalence and Android/device validation remain open.
+
+
+## Stage 14 — Zobrist/correction-key parity and search-divergence diagnosis
+
+**Date:** 15 December 2026  
+**Input:** Stage 13 complete-source archive.  
+**Engine identity:** `Calvin 6.1.1` unchanged.
+
+### Corrections implemented
+
+- Replaced the native SplitMix-style Zobrist initialization with the exact `java.util.Random(18061995)` sequence used by Java `Key.java`, including Java's signed-low-half `nextLong()` behavior and initialization order for piece-square, castling, en-passant and side-to-move keys.
+- Matched Java's key composition: the side key is XORed for White to move; castling availability is remapped to Java's WK/WQ/BK/BQ flag positions; and the no-en-passant state uses Java's `EN_PASSANT_FILE[0]` key. Native Chess960 rook-origin state is not included in the hash because Java's source hashes castling availability flags only.
+- Corrected the native non-pawn correction-history keys to include kings, matching `Key.generateNonPawnKeys()` (knights, bishops, rooks, queens and kings). The previous native implementation excluded kings, so correction-history indexing could differ even when the main position key matched.
+- Corrected qsearch TT storage to retain the move that raised alpha and store that move with the final qsearch TT entry, matching Java's `bestMove` behavior.
+- Added `JavaHashParityDriver.java`, a debug-only native `hashkeys` command and `test-java-hash.sh`. The debug command is compiled only when `CALVIN_SEARCH_DEBUG` is enabled. The new test harness is flat inside `calvin/` and creates its temporary network and binaries outside the source tree.
+
+### Hash differential
+
+`bash calvin/test-java-hash.sh` passed on six fixtures: start position, Kiwipete, en-passant endgame, middlegame, castling rights and an en-passant target. For each FEN, Java and C++ matched exactly for the full Zobrist position key, pawn key, White non-pawn key and Black non-pawn key (24 individual 64-bit key values; zero mismatches). The comparison uses the unchanged original Java runtime as the oracle.
+
+### Regression and sanitizer results
+
+- `bash calvin/test-native.sh <stage14-host-binary>` passed all six perft references, UCI identity/version, 134 options, 129 SPSA tunables, go-perft, data-debugger behavior, accumulator checks, Chess960, five MovePicker fixtures and 107,648 magic-table blocker subsets.
+- The same run passed the 978-position ordered Java move-generation comparison (3,912 filter records / 54,405 moves) and eight-position zero-weight search mechanics comparison (48 iteration records and 171 root-move node counts).
+- `bash calvin/test-java-parallel.sh` passed synthetic non-zero full-refresh evaluation on four FENs, incremental/full-refresh parity on 48 Kiwipete child positions, Lazy SMP result-reduction invariants at Threads=2 and Threads=4, forced-mate result parity, and four-thread stop/restart.
+- **Known failure remains:** non-zero evaluation-dependent single-thread search still differs on all four diagnostic FENs. Current Java versus C++ depth 1–6 score/node records are recorded in `VERIFICATION.md`; some earlier iterations now match exactly, but later node counts and/or scores still diverge. The harness explicitly labels these cases as `KNOWN SEARCH DIVERGENCE`; they are not passes.
+- A fresh ASan/UBSan build passed start-position perft depth 3 (8,902 nodes), Chess960 verification and accumulator-update verification, with leak detection enabled and no sanitizer diagnostics.
+- Original Java production/test source, `pom.xml` and `LICENSE` were preserved byte-for-byte from the Stage 13 archive. Temporary network fixtures, trace instrumentation and compiled binaries are excluded from the source packages.
+
+### Remaining gaps
+
+- Evaluation-dependent `Searcher` parity remains unresolved; hash-key parity is necessary but insufficient to prove the correction-history tables and all search decisions evolve identically.
+- Full shared-TT Lazy SMP equivalence, all 129 tunable perturbation comparisons, `scoredata` timeout/error/progress behavior, complete Pretty output, remaining SAN/PGN utilities, official NNUE evaluation/incremental parity, Android NDK r27c/API 24 build, AArch64 disassembly, DroidFish runtime and Galaxy A16 tests remain open.
+- The official `calvin1024_8b.nnue` is absent from the uploaded source. Synthetic fixtures only validate the listed mechanics/evaluation tests, not the official network or playing strength.
+
+**Stage 14 decision:** Java-compatible Zobrist generation and the identified non-pawn correction-key omission are corrected and verified against six Java runtime fixtures. Qsearch TT move storage was aligned with Java. Evaluation-dependent search still differs on all four non-zero diagnostic FENs, so Calvin is not a full port and is not ready to move to Booot.

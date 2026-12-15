@@ -1,4 +1,4 @@
-# Calvin 6.1.1 — Native C++ Port (Stage 13)
+# Calvin 6.1.1 — Native C++ Port (Stage 14)
 
 The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project remains at its original paths and is unchanged through Stage 13.
 
@@ -22,7 +22,7 @@ This is a direct differential against the Java runtime for the checked-in corpus
 
 ## Current completion status
 
-The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12 parallel-result/lifecycle diagnostics and Stage 13 SEE corpus are complete for their documented test scopes. However, evaluation-dependent Java/C++ single-thread search still diverges on all four non-zero diagnostic positions. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Exhaustive Java `Searcher` parity, complete multi-thread `ParallelSearcher`/Lazy SMP equivalence, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
+The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12 parallel-result/lifecycle diagnostics, Stage 13 SEE corpus and Stage 14 Java Zobrist-key differential are complete for their documented test scopes. Stage 14 corrected Java-compatible Zobrist generation, king-inclusive non-pawn correction keys and qsearch TT best-move storage. However, evaluation-dependent Java/C++ single-thread search still diverges on all four non-zero diagnostic positions. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Exhaustive Java `Searcher` parity, complete multi-thread `ParallelSearcher`/Lazy SMP equivalence, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 

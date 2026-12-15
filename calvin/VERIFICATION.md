@@ -270,3 +270,29 @@ The synthetic non-zero network produces matching static evaluation and the teste
 This mismatch is deliberately printed as `KNOWN SEARCH DIVERGENCE`, and the script does not mislabel the four positions as passing. Exact root-cause analysis and correction remain Stage 14 work. The synthetic network is test data, not Calvin's official NNUE, and cannot establish playing strength.
 
 The SEE differential remains independently runnable with `test-java-see.sh`; the broader parallel/evaluation diagnostics remain independently runnable with `test-java-parallel.sh`. The official `calvin1024_8b.nnue` remains absent from the archive. Android NDK r27c/API 24 compilation, AArch64 instruction verification, DroidFish installation/runtime, Galaxy A16 performance and playing-strength comparison have not been performed.
+
+
+## Stage 14 — Zobrist and correction-key differential — 15 December 2026
+
+Passed:
+
+- `bash calvin/test-java-hash.sh`: Java and C++ matched exactly for six FENs, for each of the full position key, pawn key, White non-pawn key and Black non-pawn key. The fixtures cover the start position, Kiwipete, en-passant endgame, middlegame, castling-rights state and an en-passant target. There were 24 exact 64-bit key comparisons and zero mismatches.
+- `bash calvin/test-native.sh <stage14-host-binary>`: all six perft totals passed (197,281; 97,862; 43,238; 9,467; 62,379; 89,890); UCI identity `Calvin 6.1.1`; 134 options; 129 SPSA parameters; go-perft; data-debugger filtering/flush; accumulator and Chess960 checks; five MovePicker fixtures; 107,648 magic-table blocker subsets; exact Java move generation for 978 positions × four filters (3,912 records / 54,405 moves); and eight zero-network search-mechanics fixtures (48 per-depth results / 171 root-move node counts).
+- `bash calvin/test-java-parallel.sh`: synthetic non-zero full-refresh evaluation matched Java on four positions (start=36, Kiwipete=34, en-passant endgame=45, middlegame=36); non-zero incremental/full-refresh outputs matched on 48 Kiwipete child positions; Java and native Lazy SMP aggregation invariants passed for Threads=2 and Threads=4 on start and Kiwipete; forced-mate result depth/score/bestmove/nodes matched; native four-thread stop/restart passed.
+- Current non-zero search diagnostic (synthetic network; score cp / nodes):
+
+| Position | Java depth 1–6 | Native depth 1–6 |
+|---|---|---|
+| Start | (-23,20), (29,60), (-16,121), (-17,394), (6,957), (1,3306) | (-23,20), (29,60), (-16,121), (-17,394), (6,957), (1,3326) |
+| Kiwipete | (-7,72), (-6,171), (42,507), (29,769), (27,3424), (27,6335), plus Java's aspiration retry line (18,14013) | (-7,72), (-6,171), (42,507), (29,769), (27,3485), (13,13713) |
+| En-passant endgame | (33,17), (36,72), (27,286), (35,754), (18,1466), (19,3322) | (33,17), (36,72), (27,296), (17,901), (19,1611), (19,8177) |
+| Middlegame | (26,74), (-19,331), (-13,546), (19,1091), (10,2890), (4,8262) | (26,74), (-19,331), (-13,546), (19,1088), (10,2868), (3,8339) |
+
+**Known failure, not parity:** the synthetic non-zero evaluation-dependent search diagnostic still diverges on 4/4 positions. Start matches score and node count through depth 5, but depth-6 nodes differ. Kiwipete matches through depth 4 but differs by depth 5; en-passant and middlegame diverge by later iterations. The script prints all four as `KNOWN SEARCH DIVERGENCE` and exits successfully only because the residual mismatch is deliberately diagnostic rather than silently accepted.
+
+- Fresh ASan/UBSan build: start-position perft depth 3 = 8,902 nodes; `verify960` and `verifyaccum` passed, with leak detection enabled and no sanitizer diagnostics.
+- A byte comparison against the Stage 13 input archive confirmed no original Java production/test file, `pom.xml` or `LICENSE` was changed. The new Java hash oracle is a test driver inside `calvin/`, not a modification to the Java project.
+
+Not performed / not established: official-network `calvin1024_8b.nnue` parity (network absent), complete Searcher or Lazy SMP equivalence, 129-tunable paired perturbation coverage, all residual utilities, Android NDK r27c/API 24 build, AArch64 feature/disassembly inspection, DroidFish runtime, Galaxy A16 performance and playing-strength comparison. The synthetic fixture is test data only and is not included in the source archive.
+
+**Stage 14 result:** hash/key parity improved and is directly verified; evaluation-dependent search remains incomplete. Calvin is not a final full port.

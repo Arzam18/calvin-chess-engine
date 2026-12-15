@@ -164,3 +164,16 @@ Stage 13 — search-history corrections and SEE differential — 15 December 202
 - Regression reruns passed: 978-position ordered movegen differential; 8-position zero-network search differential (48 per-depth records / 171 root-move node counts); synthetic static/incremental evaluation checks; Threads=2/4 Lazy SMP reduction checks; forced-mate and stop/restart checks.
 - Non-zero synthetic search parity remains a known failure on all four diagnostic positions. Start-position depth 4 now matches Java, but later iterations diverge; Kiwipete, en-passant endgame and middlegame also diverge. The tests explicitly report these as known failures.
 - No Java production/test source, `pom.xml`, license or official NNUE file was modified or added. Temporary test networks and compiled binaries are excluded from release archives. Android/device and playing-strength testing remain outstanding.
+
+
+Stage 14 — Java Zobrist/correction-key parity and search diagnosis — 15 December 2026
+
+- Replaced native Zobrist RNG initialization with Java `java.util.Random(18061995)` and the exact source initialization order; fixed side-to-move, castling flag mapping and no-en-passant hashing to match Java `Key.java`.
+- Included kings in native non-pawn correction-history keys, matching Java's `Key.generateNonPawnKeys()`.
+- Corrected qsearch TT storage to retain and store the move that raised alpha, matching Java qsearch behavior.
+- Added `JavaHashParityDriver.java`, a `CALVIN_SEARCH_DEBUG`-only `hashkeys` command and `test-java-hash.sh`; the test compares full/pawn/White non-pawn/Black non-pawn keys on six Java-runtime fixtures with zero differences.
+- Re-ran host regressions: six perft references, UCI identity/options, 129 tunables, data-debugger, accumulator, Chess960, MovePicker, magic tables, 978-position/four-filter ordered Java movegen differential, and eight-position zero-weight search mechanics differential all passed.
+- Re-ran synthetic non-zero evaluation tests: static/full-refresh parity on four positions, incremental/full-refresh parity on 48 Kiwipete children, Java/native Lazy SMP reduction invariants at Threads=2/4, forced-mate parity and native four-thread stop/restart passed.
+- **Known unresolved failure:** evaluation-dependent single-thread search still differs on all four synthetic non-zero diagnostic positions. Exact current score/node sequences and limits are recorded in `VERIFICATION.md`; this is not marked as a parity pass.
+- Fresh ASan/UBSan host run passed start-position perft depth 3, Chess960 verification and accumulator verification without sanitizer diagnostics.
+- Original Java production/test sources, `pom.xml` and `LICENSE` remain byte-identical to Stage 13. Temporary networks, trace overlays and compiled binaries are excluded from source archives. Official NNUE, full search/Lazy SMP, residual utilities, 129 tunable perturbations, Android/AArch64/DroidFish/A16 and playing-strength tests remain outstanding.
