@@ -54,6 +54,10 @@ if ! printf 'verifyaccum\nquit\n' | "$BIN" | grep -q 'NNUE accumulator verificat
   echo "FAIL: incremental NNUE accumulator updates" >&2; exit 1
 fi
 echo "PASS: incremental NNUE accumulator updates vs full refresh"
+if ! printf 'verifynull\nquit\n' | "$BIN" | grep -q 'null-move verification PASS'; then
+  echo "FAIL: Java-compatible null-move state/reset/undo" >&2; exit 1
+fi
+echo "PASS: Java-compatible null-move state/reset/undo"
 if ! printf 'verify960\nquit\n' | "$BIN" | grep -q 'Chess960 verification PASS'; then
   echo "FAIL: Chess960 castling/FEN/undo/accumulator checks" >&2; exit 1
 fi

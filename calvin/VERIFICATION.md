@@ -296,3 +296,36 @@ Passed:
 Not performed / not established: official-network `calvin1024_8b.nnue` parity (network absent), complete Searcher or Lazy SMP equivalence, 129-tunable paired perturbation coverage, all residual utilities, Android NDK r27c/API 24 build, AArch64 feature/disassembly inspection, DroidFish runtime, Galaxy A16 performance and playing-strength comparison. The synthetic fixture is test data only and is not included in the source archive.
 
 **Stage 14 result:** hash/key parity improved and is directly verified; evaluation-dependent search remains incomplete. Calvin is not a final full port.
+
+
+## Stage 15 — null-move clock and first-divergence correction — 15 December 2026
+
+### Root-cause trace
+
+A qsearch trace of the deterministic non-zero synthetic-network start-position search isolated a null-move leaf at key `ef6267257c716f4f`, ply 3, with the move-stack prefix `c2c3`, `b8a6`, followed by a null move. Java's `Board.makeNullMove()` resets the half-move clock to zero; native `Board::do_null()` previously retained it. The half-move clock is not hashed, but NNUE evaluation applies 50-move scaling, so identical Zobrist keys could produce different leaf evaluations. Before the fix: Java raw evaluation 12 cp, native 11 cp; both correction values were -6. After the fix, both runtimes use halfmove 0 and report raw 12 cp / stand-pat 6 cp on that path.
+
+Native null moves now save the original board metadata in `Undo`, clear en-passant, reset `halfmove` to zero, flip side-to-move and refresh the position key. Undo restores the exact previous state.
+
+### New null-move regression
+
+- `JavaNullMoveParityDriver.java` emits the Java runtime's initial, null-move and unmade FEN states.
+- Native `verifynull` checks the same side/en-passant/halfmove/fullmove semantics and exact undo restoration.
+- `test-java-parallel.sh` now runs both checks before its synthetic evaluation/search checks.
+- `test-native.sh` now includes `verifynull` as a required native check.
+
+### Test runs
+
+- `test-java-parallel.sh`: null semantics PASS; 4-position synthetic full-refresh parity PASS; 48 child incremental/full-refresh comparisons PASS; `verifyaccum` PASS; Java/native Lazy SMP reduction invariants PASS at Threads=2/4; forced-mate result PASS; native four-thread stop/restart PASS.
+- Non-zero single-thread search still differs: start Java depth-6 reports score 1 / 3,306 nodes; C++ score 1 / 3,326 nodes. Kiwipete, en-passant endgame and middlegame remain divergent. These are marked as known failures in the test log, not passes.
+- A normalized start-position qsearch-trace prefix of 1,406 records now matches after the null-clock fix; the next qsearch event is reached from a different key/window, showing that further parent-search parity work is necessary.
+- `test-java-hash.sh`: six fixtures, full/pawn/White non-pawn/Black non-pawn 64-bit keys, PASS.
+- `test-java-movegen.sh`: 978 positions × four filters, 3,912 records / 54,405 ordered moves, PASS.
+- `test-java-see.sh`: 25,744 legal moves across 967 positions, exact SEE values, PASS.
+- Native host regression portion: six perft references; Calvin 6.1.1 identity; 134 options; 129 SPSA parameters; go-perft; DataDebugger; accumulator; null-move; Chess960; five MovePicker fixtures; 107,648 magic blocker subsets, all PASS.
+- ASan/UBSan: start-position perft depth 3 (8,902 nodes), `verifynull` and `verifyaccum`, PASS without sanitizer diagnostics.
+- `test-java-search.sh` was included in a combined run but exceeded the 300-second execution limit before completing. No new Stage 15 pass is claimed for that script.
+- Stage 14 source comparison: 62 original production Java files, 26 Java test files, `pom.xml` and `LICENSE` all byte-identical (90/90).
+
+The official NNUE remains absent. The synthetic non-zero network is test-only and excluded from the release archives. No Android NDK build, AArch64 inspection, DroidFish/A16 runtime or playing-strength comparison was performed.
+
+**Stage 15 status:** null-move state and the associated qsearch leaf evaluation mismatch are corrected. Full evaluation-dependent `Searcher` parity and all other previously recorded port gaps remain open.

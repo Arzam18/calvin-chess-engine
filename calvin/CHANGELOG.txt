@@ -177,3 +177,19 @@ Stage 14 — Java Zobrist/correction-key parity and search diagnosis — 15 Dece
 - **Known unresolved failure:** evaluation-dependent single-thread search still differs on all four synthetic non-zero diagnostic positions. Exact current score/node sequences and limits are recorded in `VERIFICATION.md`; this is not marked as a parity pass.
 - Fresh ASan/UBSan host run passed start-position perft depth 3, Chess960 verification and accumulator verification without sanitizer diagnostics.
 - Original Java production/test sources, `pom.xml` and `LICENSE` remain byte-identical to Stage 13. Temporary networks, trace overlays and compiled binaries are excluded from source archives. Official NNUE, full search/Lazy SMP, residual utilities, 129 tunable perturbations, Android/AArch64/DroidFish/A16 and playing-strength tests remain outstanding.
+
+
+Stage 15 — null-move halfmove-clock parity — 15 December 2026
+
+- Corrected native `Board::do_null()` to reset the halfmove clock to zero, matching Java `Board.makeNullMove()`. En-passant was already cleared and side-to-move toggled; the original halfmove clock remains saved in `Undo` and is restored exactly.
+- Traced a non-zero synthetic-network qsearch discrepancy at key `ef6267257c716f4f`: Java null-move state raw evaluation was 12 cp while native was 11 cp because native retained halfmove=1. After the correction, both use halfmove=0 and return raw 12 cp with correction -6 / stand-pat 6 cp.
+- Added `verify_null_move_semantics()` and the `verifynull` command to test side flip, en-passant clearing, halfmove reset, fullmove preservation and undo restoration.
+- Added `JavaNullMoveParityDriver.java` and integrated its oracle plus native `verifynull` into `test-java-parallel.sh`; added the null regression to `test-native.sh`.
+- `test-java-parallel.sh` passed null semantics, four non-zero full-refresh evaluations, 48 incremental child comparisons, accumulator verification, Threads=2/4 result-reduction invariants, forced mate, and Threads=4 stop/restart.
+- `test-java-hash.sh`, `test-java-movegen.sh` (978 positions / 54,405 ordered moves), and `test-java-see.sh` (25,744 moves / 967 positions) passed.
+- Native host checks passed all six perft references, UCI 6.1.1 identity/options, 129 SPSA entries, go-perft, DataDebugger, accumulator, null-move, Chess960, MovePicker and 107,648 magic blocker subsets. ASan/UBSan passed perft depth 3, null-move verification and accumulator verification.
+- **Remaining known failure:** single-thread non-zero evaluation search still diverges on all four diagnostic positions. The start-position depth-6 score matches but nodes remain 3,306 Java vs 3,326 C++; the other three FENs retain score/node differences. The first 1,406 qsearch trace records now match, but the subsequent path still diverges; further parent search tracing is required.
+- The standalone `test-java-search.sh` did not finish within the 300-second combined execution limit and is not reported as a fresh Stage 15 pass.
+- All 90 original Java production/test files, `pom.xml` and `LICENSE` remain byte-identical to Stage 14. No official NNUE, temporary test network or compiled binary is included. Android and device tests remain outstanding.
+
+Stage 15 is a targeted null-move parity correction, not full port completion. Calvin remains in progress; do not move to Booot yet.

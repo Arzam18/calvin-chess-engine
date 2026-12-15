@@ -385,3 +385,45 @@ Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived ma
 - The official `calvin1024_8b.nnue` is absent from the uploaded source. Synthetic fixtures only validate the listed mechanics/evaluation tests, not the official network or playing strength.
 
 **Stage 14 decision:** Java-compatible Zobrist generation and the identified non-pawn correction-key omission are corrected and verified against six Java runtime fixtures. Qsearch TT move storage was aligned with Java. Evaluation-dependent search still differs on all four non-zero diagnostic FENs, so Calvin is not a full port and is not ready to move to Booot.
+
+
+## Stage 15 — null-move halfmove-clock parity and search trace correction
+
+**Date:** 15 December 2026  
+**Input:** Stage 14 complete-source archive.  
+**Engine identity:** `Calvin 6.1.1` unchanged.
+
+### Root cause isolated and corrected
+
+- Instrumented the non-zero synthetic-network Java/C++ qsearch path and followed the first static-evaluation discrepancy to position key `ef6267257c716f4f`, at search ply 3 after the move-stack sequence `c2c3`, `b8a6`, then a null move.
+- Java's unchanged `Board.makeNullMove()` creates the null state with half-move clock `0`, clears en-passant state and flips the side-to-move. Native `Board::do_null()` previously cleared en-passant and flipped the side but incorrectly retained the prior half-move clock.
+- The half-move clock is not part of the Zobrist key, so the two runtimes had the same position key while applying different NNUE 50-move scaling. On this trace, Java evaluated the null-move state at **12 cp**, while pre-fix native C++ evaluated it at **11 cp**; correction history was `-6`, making the stand-pat values `6` versus `5`.
+- Updated native `Board::do_null()` to set `halfmove=0` while retaining the previous value in `Undo` for exact restoration. Fullmove count remains unchanged during a null move, matching Java's behavior.
+- After the correction, the same Java and C++ null-move path has half-move clock `0`; incremental and full-refresh evaluation both report **12 cp**, and stand-pat is **6 cp**. This corrects a concrete evaluation-path mismatch, not the complete search divergence.
+
+### Added regression coverage
+
+- Added `verify_null_move_semantics()` and the `verifynull` diagnostic command. The check verifies side-to-move flip, en-passant clearing, halfmove-clock reset, fullmove preservation and exact Undo restoration.
+- Added flat-folder Java oracle `JavaNullMoveParityDriver.java` to exercise the unchanged Java `Board.makeNullMove()`/`unmakeNullMove()` behavior.
+- Updated `test-native.sh` and `test-java-parallel.sh` to require Java/native null-move state parity before their remaining checks.
+- The test-only driver, scripts and native source remain within the flat `calvin/` directory. Original Java production/test sources were not modified.
+
+### Stage 15 verification
+
+- `bash calvin/test-java-parallel.sh`: null-move oracle and native verifier passed; synthetic non-zero full-refresh evaluation passed on four positions; 48 Kiwipete child evaluations matched; native accumulator refresh/update verification passed; Java/native Lazy SMP reduction invariants passed at Threads=2 and Threads=4 on start position and Kiwipete; forced-mate result parity and native Threads=4 stop/restart passed.
+- The four evaluation-dependent single-thread search diagnostics **still fail**. Start position: depths 1–5 score/node records match, while depth 6 has Java 3,306 nodes versus C++ 3,326 (same reported score `1`). Kiwipete, en-passant endgame and middlegame also retain depth/score/node differences; exact rows are kept in `test-java-parallel.sh` output and `VERIFICATION.md`.
+- A normalized start-position qsearch trace had 1,406 consecutive qsearch evaluation records match after the null-clock correction; the following qsearch record was reached on a different position/window, so a parent search decision still diverges before that point. This is a trace boundary, not an explanation of the remaining divergence.
+- `bash calvin/test-java-hash.sh` passed six Java runtime fixtures (24 64-bit key values). `bash calvin/test-java-movegen.sh` passed 978 positions × 4 filters (3,912 records, 54,405 moves). `bash calvin/test-java-see.sh` passed 25,744 legal moves over 967 positions.
+- Native host checks passed: all six perft references; UCI identity; 134 options; 129 SPSA tunables; `go perft`; DataDebugger; accumulator verification; null-move verification; Chess960; five MovePicker fixtures; and 107,648 magic-table blocker subsets.
+- ASan/UBSan build passed start-position perft depth 3 (8,902 nodes), `verifynull` and `verifyaccum`, with no sanitizer diagnostics.
+- The separate `test-java-search.sh` invocation was stopped by the 300-second combined-run limit before completion; this Stage 15 rerun does not claim a fresh pass for that script. The Stage 11 zero-weight search report remains as historical verification only.
+- Compared Stage 14 versus Stage 15: all 62 original Java production files, 26 Java test files, `pom.xml` and `LICENSE` (90 files total) remain byte-identical.
+
+### Remaining gaps and limits
+
+- Evaluation-dependent Java/C++ search equivalence remains incomplete. The null-move clock bug explains and fixes one traced leaf discrepancy, but does not explain the remaining four-position differential.
+- Continue by tracing the first differing parent search decision after the 1,406-record matching qsearch prefix, including TT cutoffs, MovePicker ordering/scoring, pruning, reductions and history updates.
+- Full Lazy SMP scheduling/shared-TT parity, 129 tunable perturbation checks, `scoredata` timeout/error/progress, full Pretty output, remaining SAN/PGN utilities, official NNUE evaluation/incremental parity, Android NDK r27c/API 24 compilation, AArch64 disassembly, DroidFish runtime and Galaxy A16 testing remain open.
+- The official `calvin1024_8b.nnue` was not supplied. Synthetic networks are created only in temporary test directories; none is included in the Stage 15 packages. No official-network evaluation or playing-strength equivalence is claimed.
+
+**Stage 15 decision:** a confirmed Java/native null-move state mismatch is corrected and regression-tested. The evaluation-dependent search differential still fails on four positions, so Calvin remains incomplete and is not ready to move to Booot.

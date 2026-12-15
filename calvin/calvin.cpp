@@ -400,7 +400,11 @@ public:
     Undo do_null() {
         Undo u; u.null_move=true; u.rights=rights; u.ep=ep; u.halfmove=halfmove; u.fullmove=fullmove;
         u.key=key; u.pawn_key=pawn_key; u.non_pawn_keys=non_pawn_keys; u.castle_rook_squares=castle_rook_squares;
-        ep=NO_SQ; white_to_move=!white_to_move; refresh_key(); return u;
+        // Calvin's Java Board.makeNullMove() clears en-passant and resets the
+        // fifty-move clock to zero while leaving the full-move number unchanged.
+        // Keeping the previous halfmove clock here changes NNUE scaling in
+        // null-move subtrees and can cause one-centipawn search divergences.
+        ep=NO_SQ; halfmove=0; white_to_move=!white_to_move; refresh_key(); return u;
     }
 
     void undo_move(const Undo& u) {
@@ -1269,6 +1273,37 @@ bool verify_accumulator_updates(std::string& reason) {
         }
     }
     reason="all legal child positions match full NNUE accumulator refresh"; return true;
+}
+
+bool verify_null_move_semantics(std::string& reason) {
+    Board b;
+    if(!b.set_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 27 14")) {
+        reason="null-move fixture FEN parse failed";
+        return false;
+    }
+    const auto beforeKey=b.key;
+    const auto beforePawnKey=b.pawn_key;
+    const auto beforeNonPawn=b.non_pawn_keys;
+    const auto beforeRights=b.rights;
+    const auto beforeEp=b.ep;
+    const auto beforeHalfmove=b.halfmove;
+    const auto beforeFullmove=b.fullmove;
+    const auto beforeSide=b.white_to_move;
+    const auto beforeBoard=b.sq;
+    Undo u=b.do_null();
+    if(b.white_to_move==beforeSide || b.ep!=NO_SQ || b.halfmove!=0 || b.fullmove!=beforeFullmove) {
+        reason="null move did not flip side, clear en-passant, reset halfmove clock, and preserve fullmove number";
+        return false;
+    }
+    b.undo_move(u);
+    if(b.key!=beforeKey || b.pawn_key!=beforePawnKey || b.non_pawn_keys!=beforeNonPawn
+            || b.rights!=beforeRights || b.ep!=beforeEp || b.halfmove!=beforeHalfmove
+            || b.fullmove!=beforeFullmove || b.white_to_move!=beforeSide || b.sq!=beforeBoard) {
+        reason="null-move undo did not restore the original position state";
+        return false;
+    }
+    reason="Java-compatible null move clears en-passant, resets halfmove clock, preserves fullmove number, and undoes exactly";
+    return true;
 }
 
 bool verify_chess960(std::string& reason) {
@@ -3024,6 +3059,7 @@ class UCIEngine {
         else if(c=="bench"){finish_search();run_bench_once(true);}
         else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<evaluate(board,a)<<std::endl;}
         else if(c=="verifyaccum"){finish_search();std::string reason;bool ok=verify_accumulator_updates(reason);std::cout<<"info string NNUE accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifynull"){finish_search();std::string reason;bool ok=verify_null_move_semantics(reason);std::cout<<"info string null-move verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify960"){finish_search();std::string reason;bool ok=verify_chess960(reason);std::cout<<"info string Chess960 verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movepicker"){finish_search();Board testBoard=board;Searcher verifier(testBoard,tt,stop,pondering);std::string reason;bool ok=verifier.verify_move_picker(reason);std::cout<<"info string MovePicker verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movegen"){finish_search();std::string reason;bool ok=verify_magic_slider_tables(reason);std::cout<<"info string MoveGenerator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
@@ -3050,7 +3086,7 @@ class UCIEngine {
         }
 #endif
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verifynull, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;
     }
 public:

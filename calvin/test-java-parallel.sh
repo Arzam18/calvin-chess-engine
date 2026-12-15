@@ -37,7 +37,8 @@ javac --add-modules jdk.incubator.vector -cp "$TMP/classes" -d "$TMP/classes" \
   "$CALVIN/JavaSearchParityDriver.java" \
   "$CALVIN/JavaParallelParityDriver.java" \
   "$CALVIN/JavaEvalParityDriver.java" \
-  "$CALVIN/JavaEvalChildrenDriver.java"
+  "$CALVIN/JavaEvalChildrenDriver.java" \
+  "$CALVIN/JavaNullMoveParityDriver.java"
 g++ -std=c++17 -O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic -DCALVIN_SEARCH_DEBUG \
   "$CALVIN/calvin.cpp" -o "$TMP/native/calvin-stage12-test"
 
@@ -96,6 +97,27 @@ def validate_reduction(lines, label):
     if nodes != sum(row[4] for row in rows):
         raise AssertionError(f'{label}: aggregate nodes {nodes} != worker sum {sum(row[4] for row in rows)}')
     return rows, got
+
+# Java's Board.makeNullMove() clears en-passant and resets the halfmove clock.
+null_fixture = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 27 14'
+java_null = subprocess.run(java_base + ['com.kelseyde.calvin.search.JavaNullMoveParityDriver', null_fixture],
+                           text=True, capture_output=True, check=True, timeout=60)
+null_rows = {line.split(' ', 1)[0]: line.split(' ', 1)[1] for line in java_null.stdout.splitlines()}
+initial_fields = null_rows.get('INITIAL', '').split()
+null_fields = null_rows.get('NULL', '').split()
+if (len(initial_fields) != 6 or len(null_fields) != 6
+        or null_rows.get('UNDO') != null_rows.get('INITIAL')
+        or null_fields[0] != initial_fields[0]
+        or null_fields[1] == initial_fields[1]
+        or null_fields[2] != initial_fields[2]
+        or null_fields[3] != '-'
+        or null_fields[4] != '0'
+        or null_fields[5] != initial_fields[5]):
+    raise AssertionError(f'Java null-move oracle mismatch: {null_rows}')
+null_verify, _ = native_commands(['verifynull'])
+if not any('null-move verification PASS' in line for line in null_verify):
+    raise AssertionError(f'C++ Java-compatible null-move check failed: {null_verify}')
+print('PASS: Java/C++ null-move semantics: clear en-passant, reset halfmove clock, exact undo')
 
 # Exact static NNUE output parity on four materially different positions.
 eval_commands = []
