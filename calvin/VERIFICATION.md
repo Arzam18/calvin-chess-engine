@@ -102,3 +102,16 @@ The generator now defers quiet generation until after good noisies and killers a
 - Android NDK r27c/API 24 build, AArch64 ELF/disassembly checks, DroidFish launch and Samsung Galaxy A16 runtime/performance testing.
 
 **Stage 7 decision:** the former eager all-legal-list PVS picker is replaced by a stage-deferred, filter-aware native picker, and the host mechanics regression suite above passes. Calvin is still not a fully feature/algorithm/strength-validated port.
+
+## Stage 8 verification addendum — 15 December 2026
+
+- GCC C++17 `-O2 -Wall -Wextra -Wpedantic` host compile: passed without warnings.
+- Six perft regressions: 197281, 97862, 43238, 9467, 62379 and 89890: passed.
+- `verify-movepicker`: passed on start position, Kiwipete, in-check evasions, promotions and discovered-check classification.
+- `verifyaccum` and `verify960`: passed using a temporary zero-weight network fixture.
+- UCI version remains `Calvin 6.1.1`; 134 UCI options and 129 SPSA rows verified.
+- `go perft` and DataDebugger checks passed.
+- Stage 7 vs Stage 8 candidate/perft-divide comparison: 38 sampled legal positions passed.
+- ASan/UBSan: passed startpos perft, Kiwipete perft, MovePicker and Chess960 smoke checks.
+
+The official network is missing from the uploaded source. Evaluation-parity checks that require the official NNUE were not run. A zero-weight fixture was used only to allow mechanics tests to execute; it is not part of the deliverables. This verification does not establish exact Java MoveGenerator parity, search parity, Android build/runtime, A16 performance or playing strength.

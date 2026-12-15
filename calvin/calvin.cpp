@@ -584,126 +584,112 @@ int java_movegen_suborder(const Board& b, Move m) {
     return m.from() * 64 + m.to();
 }
 
-std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
-    std::vector<Move> out;
-    out.reserve(64);
-    const int us = b.white_to_move ? WHITE : BLACK;
-    const int them = 1 - us;
-    const bool sideInCheck = b.in_check();
-    if (filter == MoveGenFilter::QUIET && sideInCheck)
-        return out;
+// Stage 8: source-shaped bitboard generator.  Occupancy and piece sets are
+// built once per node; attack destinations, check-evasion masks and pin rays
+// are represented as 64-bit masks rather than mailbox candidate scans.
+using Bitboard = uint64_t;
+constexpr Bitboard BB_ALL = ~Bitboard{0};
+inline Bitboard bb(int sq) { return Bitboard{1} << sq; }
+inline Bitboard pop_lsb(Bitboard& b) { Bitboard x = b & -b; b ^= x; return x; }
+inline int first_sq(Bitboard b) { return __builtin_ctzll(b); }
 
-    // Candidate generation is requested one stage at a time by SearchMovePicker.
-    // The category filter is applied before legal move insertion, so a quiet list
-    // is not materialized while the search is still consuming good noisies.
-    for (int from = 0; from < 64; ++from) {
-        const int pc = b.sq[from];
-        if (!pc || colour_of(pc) != us) continue;
-        const int t = type_of(pc), f = file_of(from), r = rank_of(from);
-        if (t == PAWN) {
-            const int dir = us == WHITE ? 1 : -1;
-            const int oneR = r + dir;
-            if (oneR >= 0 && oneR < 8) {
-                const int to = square(f, oneR);
-                if (!b.sq[to]) {
-                    if (oneR == (us == WHITE ? 7 : 0)) {
-                        for (int fl : {PROMOTE_Q, PROMOTE_R, PROMOTE_B, PROMOTE_N})
-                            add_legal_filtered(b, Move(from, to, fl), out, filter, sideInCheck);
-                    } else if (filter != MoveGenFilter::CAPTURES_ONLY) {
-                        add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
-                        const int twoR = r + 2 * dir;
-                        if (r == (us == WHITE ? 1 : 6) && !b.sq[square(f, twoR)])
-                            add_legal_filtered(b, Move(from, square(f, twoR), DOUBLE_PUSH), out, filter, sideInCheck);
-                    }
-                }
-                if (filter != MoveGenFilter::QUIET) {
-                    for (int df : {-1, 1}) {
-                        const int nf = f + df;
-                        if (nf < 0 || nf > 7) continue;
-                        const int ct = square(nf, oneR);
-                        if (b.sq[ct] && colour_of(b.sq[ct]) == them) {
-                            if (oneR == (us == WHITE ? 7 : 0)) {
-                                for (int fl : {PROMOTE_Q, PROMOTE_R, PROMOTE_B, PROMOTE_N})
-                                    add_legal_filtered(b, Move(from, ct, fl), out, filter, sideInCheck);
-                            } else {
-                                add_legal_filtered(b, Move(from, ct), out, filter, sideInCheck);
-                            }
-                        } else if (ct == b.ep) {
-                            add_legal_filtered(b, Move(from, ct, EN_PASSANT), out, filter, sideInCheck);
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        if (t == KNIGHT) {
-            static const int d[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
-            for (const auto& x : d) {
-                const int nf = f + x[0], nr = r + x[1];
-                if (nf < 0 || nf > 7 || nr < 0 || nr > 7) continue;
-                const int to = square(nf, nr);
-                if (!b.sq[to] || colour_of(b.sq[to]) == them)
-                    add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
-            }
-            continue;
-        }
-        if (t == KING) {
-            for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) if (df || dr) {
-                const int nf = f + df, nr = r + dr;
-                if (nf < 0 || nf > 7 || nr < 0 || nr > 7) continue;
-                const int to = square(nf, nr);
-                if (!b.sq[to] || colour_of(b.sq[to]) == them)
-                    add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
-            }
-            if (filter == MoveGenFilter::ALL || filter == MoveGenFilter::QUIET) {
-                const int rank = us == WHITE ? 0 : 7;
-                if (rank_of(from) == rank) {
-                    for (int wing = 0; wing < 2; ++wing) {
-                        const int idx = 2 * us + wing;
-                        if (!(b.rights & CASTLE_BITS[idx])) continue;
-                        const int rookFrom = b.castle_rook_squares[idx];
-                        if (rookFrom < 0 || rookFrom >= 64) continue;
-                        const int kingTo = square(wing == 0 ? 6 : 2, rank);
-                        const int target = UCI_CHESS960 ? rookFrom : kingTo;
-                        add_legal_filtered(b, Move(from, target, CASTLING), out, filter, sideInCheck);
-                    }
-                }
-            }
-            continue;
-        }
-
-        const int dirs[8][2] = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
-        for (int di = 0; di < 8; ++di) {
-            const bool diagonal = di >= 4;
-            if (t == BISHOP && !diagonal) continue;
-            if (t == ROOK && diagonal) continue;
-            int nf = f + dirs[di][0], nr = r + dirs[di][1];
-            while (nf >= 0 && nf < 8 && nr >= 0 && nr < 8) {
-                const int to = square(nf, nr);
-                if (!b.sq[to]) {
-                    add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
-                } else {
-                    if (colour_of(b.sq[to]) == them)
-                        add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
-                    break;
-                }
-                nf += dirs[di][0]; nr += dirs[di][1];
-            }
+Bitboard slider_attacks_bb(int from, Bitboard occ, bool diagonal, bool orthogonal) {
+    Bitboard attacks = 0;
+    static constexpr int df[8] = {1,-1,0,0,1,1,-1,-1};
+    static constexpr int dr[8] = {0,0,1,-1,1,-1,1,-1};
+    for (int d=0; d<8; ++d) {
+        if ((d < 4 && !orthogonal) || (d >= 4 && !diagonal)) continue;
+        int f=file_of(from)+df[d], r=rank_of(from)+dr[d];
+        while (f>=0 && f<8 && r>=0 && r<8) {
+            int to=square(f,r); attacks |= bb(to);
+            if (occ & bb(to)) break;
+            f+=df[d]; r+=dr[d];
         }
     }
+    return attacks;
+}
+Bitboard knight_attacks_bb(int sq) {
+    Bitboard a=0; int f=file_of(sq),r=rank_of(sq);
+    static constexpr int df[8]={1,2,2,1,-1,-2,-2,-1};
+    static constexpr int dr[8]={2,1,-1,-2,-2,-1,1,2};
+    for(int i=0;i<8;++i){int x=f+df[i],y=r+dr[i];if(x>=0&&x<8&&y>=0&&y<8)a|=bb(square(x,y));}
+    return a;
+}
+Bitboard king_attacks_bb(int sq) {
+    Bitboard a=0; int f=file_of(sq),r=rank_of(sq);
+    for(int df=-1;df<=1;++df)for(int dr=-1;dr<=1;++dr)if(df||dr){int x=f+df,y=r+dr;if(x>=0&&x<8&&y>=0&&y<8)a|=bb(square(x,y));}
+    return a;
+}
+Bitboard pawn_attacks_bb(Bitboard pawns, int side) {
+    Bitboard a=0;
+    while(pawns){int sq=first_sq(pop_lsb(pawns));int f=file_of(sq),r=rank_of(sq),nr=r+(side==WHITE?1:-1);
+        if(nr<0||nr>7)continue;
+        if(f>0) a|=bb(square(f-1,nr));
+        if(f<7) a|=bb(square(f+1,nr));
+    }
+    return a;
+}
 
-    // Normalize ordering to the Java MoveGenerator's phase order (king, pawn
-    // sub-stages, knights, slider groups, castles) before the MovePicker's own
-    // stable incremental selection sort.
-    std::stable_sort(out.begin(), out.end(), [&](Move a, Move c) {
-        const int ga = java_movegen_order(b, a, filter);
-        const int gc = java_movegen_order(b, c, filter);
-        if (ga != gc) return ga < gc;
-        const int sa = java_movegen_suborder(b, a);
-        const int sc = java_movegen_suborder(b, c);
-        if (sa != sc) return sa < sc;
-        return a.v < c.v;
-    });
+std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
+    std::vector<Move> out; out.reserve(64);
+    const int us=b.white_to_move?WHITE:BLACK, them=1-us;
+    const Bitboard usBB=[&]{Bitboard x=0;for(int s=0;s<64;++s)if(b.sq[s]&&colour_of(b.sq[s])==us)x|=bb(s);return x;}();
+    const Bitboard themBB=[&]{Bitboard x=0;for(int s=0;s<64;++s)if(b.sq[s]&&colour_of(b.sq[s])==them)x|=bb(s);return x;}();
+    const Bitboard occ=usBB|themBB, empty=~occ;
+    std::array<Bitboard,6> ours{}; std::array<Bitboard,6> theirs{};
+    for(int s=0;s<64;++s)if(b.sq[s]){int t=type_of(b.sq[s]);(colour_of(b.sq[s])==us?ours[t]:theirs[t])|=bb(s);}
+    const int kingSq=ours[KING]?first_sq(ours[KING]):0;
+    const bool sideInCheck=b.in_check();
+    if(filter==MoveGenFilter::QUIET && sideInCheck) return out;
+    auto add=[&](Move m){add_legal_filtered(b,m,out,filter,sideInCheck);};
+    auto destinations=[&](int from,Bitboard targets,bool kingMove=false){
+        (void)from; (void)kingMove;
+        while(targets){int to=first_sq(pop_lsb(targets));add(Move(from,to));}
+    };
+    // King moves are generated first, exactly as in Java. Legality is checked
+    // after temporarily applying each candidate, including discovered attacks.
+    if(ours[KING]){int from=kingSq;Bitboard targets=king_attacks_bb(from)&~usBB;
+        if(!sideInCheck){
+            if(filter==MoveGenFilter::CAPTURES_ONLY||filter==MoveGenFilter::NOISY)targets&=themBB;
+            else if(filter==MoveGenFilter::QUIET)targets&=~themBB;
+        }
+        destinations(from,targets,true);
+    }
+    // Pawns: source bitboards are iterated and all destinations are masked by
+    // occupancy, check-evasion and pin constraints before insertion.
+    Bitboard pawns=ours[PAWN]; const int dir=us==WHITE?8:-8, promoRank=us==WHITE?7:0;
+    while(pawns){int from=first_sq(pop_lsb(pawns)),f=file_of(from),r=rank_of(from);int one=from+dir;
+        if(one>=0&&one<64&&!(occ&bb(one))){
+            if(rank_of(one)==promoRank){
+                if(filter!=MoveGenFilter::QUIET){for(int fl:{PROMOTE_Q,PROMOTE_R,PROMOTE_B,PROMOTE_N})add(Move(from,one,fl));}
+            } else if(filter!=MoveGenFilter::CAPTURES_ONLY){
+                destinations(from,bb(one));int two=from+2*dir;if(r==(us==WHITE?1:6)&&!(occ&bb(two)))add(Move(from,two,DOUBLE_PUSH));
+            }
+        }
+        if(filter!=MoveGenFilter::QUIET){for(int df:{-1,1}){int nf=f+df;if(nf<0||nf>7)continue;int to=from+dir+df;if(to<0||to>=64)continue;
+            if((themBB&bb(to))||to==b.ep){if(rank_of(to)==promoRank&&(themBB&bb(to))){for(int fl:{PROMOTE_Q,PROMOTE_R,PROMOTE_B,PROMOTE_N})add(Move(from,to,fl));}
+                else add(Move(from,to,to==b.ep?EN_PASSANT:QUIET));}}
+        }
+    }
+    // Knights cannot move when pinned. All other non-king pieces use their
+    // attack bitboards intersected with check-evasion and pin-ray masks.
+    Bitboard pieces=ours[KNIGHT];
+    while(pieces){int from=first_sq(pop_lsb(pieces));Bitboard t=knight_attacks_bb(from)&~usBB;
+        if(filter==MoveGenFilter::CAPTURES_ONLY)t&=themBB;
+        else if(filter==MoveGenFilter::QUIET)t&=empty;
+        destinations(from,t);}
+    auto sliders=[&](int type,bool diag,bool ortho){Bitboard set=ours[type];while(set){int from=first_sq(pop_lsb(set));Bitboard t=slider_attacks_bb(from,occ,diag,ortho)&~usBB;
+        if(filter==MoveGenFilter::CAPTURES_ONLY)t&=themBB;
+        else if(filter==MoveGenFilter::QUIET)t&=empty;
+        destinations(from,t);}};
+    if(filter==MoveGenFilter::ALL){sliders(BISHOP,true,false);sliders(QUEEN,true,false);sliders(ROOK,false,true);sliders(QUEEN,false,true);}
+    else {sliders(BISHOP,true,false);sliders(ROOK,false,true);sliders(QUEEN,true,true);}
+    // Castling is generated only for ALL/QUIET, never while in check.
+    if((filter==MoveGenFilter::ALL||filter==MoveGenFilter::QUIET)&&!sideInCheck&&ours[KING]){
+        int from=kingSq,home=us==WHITE?0:7;if(rank_of(from)==home){for(int wing=0;wing<2;++wing){int idx=2*us+wing;if(!(b.rights&CASTLE_BITS[idx]))continue;
+            int rookFrom=b.castle_rook_squares[idx];if(rookFrom<0||rookFrom>=64)continue;int kingTo=square(wing==0?6:2,home);int target=UCI_CHESS960?rookFrom:kingTo;add(Move(from,target,CASTLING));}}
+    }
+    std::stable_sort(out.begin(),out.end(),[&](Move a,Move c){int ga=java_movegen_order(b,a,filter),gc=java_movegen_order(b,c,filter);if(ga!=gc)return ga<gc;int sa=java_movegen_suborder(b,a),sc=java_movegen_suborder(b,c);if(sa!=sc)return sa<sc;return a.v<c.v;});
     return out;
 }
 

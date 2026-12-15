@@ -153,3 +153,41 @@ A valid follow-up comparison requires the official network in both Java and C++,
 - Native `--version` reports `Calvin 6.1.1 C++ Native Port`.
 - The Java source tree and `pom.xml` are intentionally preserved unchanged; this reversion applies to the native engine's advertised release identity.
 - The previously reported 200/200 ordered move-list comparisons across 50 Bench positions are move-generation evidence only. Search still has a known node-count mismatch after depth 1 on the start position with the synthetic zero network. The native move picker and search are therefore not certified equivalent to Java.
+
+## Stage 8 — bitboard-based candidate generation
+
+**Date:** 15 December 2026  
+**Input:** Stage 7 complete-source archive uploaded in this conversation.  
+**Engine identity:** Calvin 6.1.1; UCI identity unchanged.
+
+### Implementation
+
+- Native move candidate generation now builds side/type bitboards and generates king/knight destinations from leaper attack masks, and bishop/rook/queen destinations from occupancy-aware sliding attack masks.
+- Pawn pushes, double pushes, captures, promotions and en-passant candidates are generated from the pawn source bitboard and board occupancy. The double-push flag is preserved so en-passant state is correctly established.
+- Candidate filtering remains compatible with the Stage 7 ALL/NOISY/QUIET/CAPTURES_ONLY contract. King moves retain the Java in-check exception; castling is only considered for ALL/QUIET and not while in check.
+- The resulting moves are ordered using the existing Java-inspired piece/stage order and stable source/destination suborder. Every candidate still passes the existing make/unmake king-safety test.
+
+### Important scope limit
+
+This is a bitboard-based candidate generator, **not yet an exact port of Java `MoveGenerator`**. The current native board is still mailbox-backed; the generator derives bitboards by scanning its 64 squares. Sliding attacks use directional occupancy rays rather than Calvin Java's magic lookup tables. It does not yet use Java's explicit checker masks, capture/push evasion masks, pin masks and per-piece pin-ray fast path to avoid make/unmake legality tests. Exact generated-order parity against the Java runtime is also not established. These are still Stage 9 work.
+
+### Validation performed
+
+- Warning-clean GCC C++17 host build.
+- Six standard perft regressions passed:
+  - Start position depth 4: 197,281.
+  - Kiwipete depth 3: 97,862.
+  - En-passant endgame depth 4: 43,238.
+  - Promotion/castling position depth 3: 9,467.
+  - Perft position 5 depth 3: 62,379.
+  - Perft position 6 depth 3: 89,890.
+- `verify-movepicker` passed on start position, Kiwipete, check evasion, promotion and discovered-check fixtures.
+- `verifyaccum`, `verify960`, UCI identity, 134 UCI options, 129 SPSA rows, `go perft`, and DataDebugger checks passed.
+- Stage 7-vs-Stage 8 executable comparison passed on 38 sampled legal positions (candidate/perft-divide output).
+- ASan/UBSan smoke run passed start-position perft, Kiwipete perft, MovePicker and Chess960 checks.
+
+### Fixture and limitations
+
+The uploaded source has no official `calvin1024_8b.nnue`. Host checks used a temporary zero-weight network fixture of the expected minimum size, embedded only into the test executable; it is not included in the source package. The fixture makes the engine start for mechanics testing but cannot establish real evaluation parity. The stock `test-native.sh` Java-evaluation parity section was therefore not claimed as passed. No Android build, AArch64 disassembly, DroidFish launch, Galaxy A16 benchmark, Java-vs-native search differential or playing-strength equivalence is claimed.
+
+**Stage 8 decision:** candidate generation is now bitboard-based and the listed host mechanics regressions pass. Calvin is still not a fully ported or strength-validated engine. Continue with Stage 9: Java-equivalent magic attack tables, checker/evasion masks, pin-ray handling and exact Java runtime move-generation differential.
