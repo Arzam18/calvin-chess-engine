@@ -71,3 +71,10 @@ Stage 5 — training-data scoring utility — 14 December 2026
 - Smoke test: one valid start-position row plus 9,999 prefiltered rows produced one output row and 9,999 exclusions. The 20-worker/64 MB-per-worker setup peaked at approximately 1.37 GB RSS.
 - Stage 5 host build and six-position perft suite passed; `verifyaccum`, `verify960`, UCI option/SPSA checks, `go perft`, Bench and DataDebugger checks passed. ASan/UBSan passed perft, accumulator and Chess960 checks.
 - Official NNUE remains absent; no real-network parity, Stage 5 Java-vs-native comparison, Android build/runtime or device-strength result is claimed.
+
+
+Stage 6 — Calvin 6.1.1 identity and move-ordering parity work
+- Reverted the native engine's externally reported version to Calvin 6.1.1.
+- UCI now reports `id name Calvin 6.1.1`; `--version` reports `Calvin 6.1.1 C++ Native Port`.
+- Kept the Stage 5 native implementation and flat `calvin/` layout; this is a version-identity reversion, not a rollback of the native port.
+- Search parity remains under investigation; ordered move-list checks reported during Stage 6 do not establish complete search equivalence.

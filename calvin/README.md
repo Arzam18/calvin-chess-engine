@@ -1,10 +1,10 @@
-# Calvin 6.2.0-SNAPSHOT — Native C++ Port (Stage 5)
+# Calvin 6.1.1 — Native C++ Port (Stage 6)
 
-The native implementation remains in the intentionally **flat** `calvin/` directory. The original Java project is retained at its original paths and is unchanged.
+The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project is retained at its original paths and is unchanged.
 
 ## Current status
 
-Stage 5 advances the native search and utility surface:
+Stage 6 continues the native search and utility port under the requested Calvin 6.1.1 engine identity:
 
 - Calvin's transposition table now uses the original four-entry bucket scheme, the 16-byte two-`uint64_t` entry encoding, Java's 32-bit Zobrist key matching/indexing and replacement policy, and Java-compatible mate-score normalization.
 - All 129 `EngineConfig` tunables are exposed through UCI `option` declarations and `setoption`; `params` emits the matching SPSA rows. Their values are connected to the native search/evaluation/time-management call sites.

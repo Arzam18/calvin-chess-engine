@@ -43,3 +43,16 @@ The uploaded archive contains 62 Java production source files and 26 Java test s
 - No playing-strength equivalence is claimed.
 
 **Conclusion:** Stage 4 is a substantially expanded and host-tested native baseline. It is not yet a completed full port. The remaining algorithmic move-picker/search parity and omitted support utilities, followed by official-network and Android/device validation, still block completion.
+
+
+## Stage 6 — Calvin 6.1.1 UCI identity regression
+
+| Check | Result | Qualification |
+|---|---|---|
+| `--version` | Passed | Built host test executable reports `Calvin 6.1.1 C++ Native Port`. |
+| UCI `id name` | Passed | Built host test executable emits exactly `id name Calvin 6.1.1`. |
+| Start-position perft depth 4 | 197,281 — passed | Test executable used a temporary zero-weight NNUE fixture; perft is evaluation-independent. |
+| Kiwipete perft depth 3 | 97,862 — passed | Test executable used a temporary zero-weight NNUE fixture. |
+| En-passant endgame perft depth 4 | 43,238 — passed | Test executable used a temporary zero-weight NNUE fixture. |
+
+The temporary test executable was compiled from a temporary copy of `calvin.cpp` with a test-only zero-network loader. That test hook is **not** included in the deliverables. These checks do not validate the official NNUE, Android compilation, search parity or playing strength.

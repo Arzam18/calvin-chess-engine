@@ -21,7 +21,12 @@ run_check "endgame/EP perft depth 4" 43238 $'position fen 8/2p5/3p4/KP5r/1R3p1k/
 run_check "promotion/castling perft depth 3" 9467 $'position fen r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1\nperft 3\nquit'
 run_check "promotion/perft suite position 5 depth 3" 62379 $'position fen rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8\nperft 3\nquit'
 run_check "middlegame/perft suite position 6 depth 3" 89890 $'position fen r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10\nperft 3\nquit'
+version_output="$("$BIN" --version)"
+[[ "$version_output" == "Calvin 6.1.1 C++ Native Port" ]] || { echo "FAIL: --version identity: $version_output" >&2; exit 1; }
+echo "PASS: --version identity = Calvin 6.1.1"
 uci_output="$(printf 'uci\nquit\n' | "$BIN")"
+printf '%s\n' "$uci_output" | grep -q '^id name Calvin 6.1.1$' || { echo "FAIL: UCI engine identity missing version" >&2; exit 1; }
+echo "PASS: UCI identity = Calvin 6.1.1"
 option_count="$(printf '%s\n' "$uci_output" | grep -c '^option name ')"
 [[ "$option_count" == 134 ]] || { echo "FAIL: expected 134 UCI options (5 built-in + 129 tunables), got $option_count" >&2; exit 1; }
 echo "PASS: UCI option surface = $option_count"

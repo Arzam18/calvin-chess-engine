@@ -1,4 +1,4 @@
-// Calvin 6.2.0-SNAPSHOT native C++ port (source-derived implementation).
+// Calvin 6.1.1 native C++ port (source-derived implementation).
 // Based on Calvin by Dan Kelsey (MIT License; see LICENSE).
 // Native conversion implementation: 2026.
 // This port implements Calvin's 768x1024, 8-bucket SCReLU NNUE and a documented
@@ -2039,7 +2039,7 @@ class UCIEngine {
     }
 
     void command(const std::string& line){auto t=split(line);if(t.empty())return;const std::string& c=t[0];
-        if(c=="uci"){std::cout<<"id name Calvin"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;std::cout<<"uciok"<<std::endl;}
+        if(c=="uci"){std::cout<<"id name Calvin 6.1.1"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;std::cout<<"uciok"<<std::endl;}
         else if(c=="isready")std::cout<<"readyok"<<std::endl;
         else if(c=="ucinewgame"){finish_search();pondering.store(false,std::memory_order_relaxed);board.set_startpos();for(auto& s:searchers)s->clear_history();}
         else if(c=="position")set_position(t);
@@ -2113,7 +2113,7 @@ int run_data_debugger(const char* inputPath,const char* outputPath){
 int main(int argc,char**argv){
     using namespace calvin;
     if(argc==4&&std::string(argv[1])=="data-debugger")return run_data_debugger(argv[2],argv[3]);
-    if(argc>1&&std::string(argv[1])=="--version"){std::cout<<"Calvin 6.2.0 C++ Native Port"<<std::endl;return 0;}
+    if(argc>1&&std::string(argv[1])=="--version"){std::cout<<"Calvin 6.1.1 C++ Native Port"<<std::endl;return 0;}
     if(!NET.load()){std::cerr<<"Calvin: unable to load embedded or sidecar calvin1024_8b.nnue network"<<std::endl;return 2;}
     UCIEngine engine;
     if(argc>1&&std::string(argv[1])=="bench"){engine.run_bench_once(false);engine.run_bench_once(false);engine.run_bench_once(true);return 0;}

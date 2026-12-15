@@ -1,4 +1,4 @@
-# Calvin 6.2.0-SNAPSHOT — Native Port Audit (Stage 5)
+# Calvin 6.1.1 — Native Port Audit (Stage 6)
 
 **Audit date:** 14 December 2026  
 **Reference archive:** `calvin-chess-engine-main (1).zip`  
@@ -114,3 +114,11 @@ A valid follow-up comparison requires the official network in both Java and C++,
 ## 6. Completion decision
 
 **Stage 5 is an expanded, host-tested native development baseline, not a finished full port.** The most important remaining tasks are Java-equivalent lazy move generation, branch-by-branch search and helper-thread differential validation, the remaining `scoredata` timeout/progress differences, Pretty/SAN/PGN utility coverage, then official-network evaluation parity and Android/device testing.
+
+
+## Stage 6 update — version identity
+
+- Native UCI identification is now `id name Calvin 6.1.1`.
+- Native `--version` reports `Calvin 6.1.1 C++ Native Port`.
+- The Java source tree and `pom.xml` are intentionally preserved unchanged; this reversion applies to the native engine's advertised release identity.
+- The previously reported 200/200 ordered move-list comparisons across 50 Bench positions are move-generation evidence only. Search still has a known node-count mismatch after depth 1 on the start position with the synthetic zero network. The native move picker and search are therefore not certified equivalent to Java.
