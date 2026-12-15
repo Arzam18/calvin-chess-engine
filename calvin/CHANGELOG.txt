@@ -233,3 +233,13 @@ Stage 16 — Lazy SMP lifecycle and shared transposition-table reset — 15 Dece
 - Ran ASan/UBSan on new-game reset followed by a four-thread depth-6 search; no sanitizer findings.
 - No original Java source, pom.xml, LICENSE, engine identity or official NNUE was changed. No synthetic network or compiled binary is shipped.
 - Remaining: broader randomized/many-thread SMP scheduling and TT-interleaving parity, 129 tunable perturbations, residual utilities, official NNUE, Android NDK/AArch64 and DroidFish/device/strength validation.
+
+Stage 17 — Java-exposed tunable API parity — 16 December 2026
+
+- Compared the original `EngineConfig` field declarations with `getTunables()`: Java declares 129 tunable fields but exposes 128. `AspBetaWideningFactor` is an internal default-135 field omitted from `getTunables()`. Removed it from native editable UCI/SPSA options while retaining the internal default.
+- Corrected the native UCI surface to 133 options (five built-ins plus 128 Java-exposed tunables) and `params` output to 128 rows. This supersedes earlier 134/129 exposed-option counts.
+- Matched Java setter semantics: reject incomplete integer parses; `-1` is the missing-value sentinel and does not assign; out-of-range values warn but still assign.
+- Added `verify-tunables`, `JavaTunableParityDriver.java` and `test-java-tunables.sh` for Java/native metadata, SPSA formatting, derived SEE values, full LMR table and setter boundary comparisons.
+- `test-java-tunables.sh` passed 128 metadata/SPSA definitions, 256 min/max updates, six SEE values, all 126,990 valid LMR cells, out-of-range warning/assignment and the `-1` sentinel behavior.
+- Added the per-tunable Kiwipete search differential driver/harness (`JavaTunableSearchDriver.java`, `test-java-tunable-search.sh`); all 128 independent opposite-default perturbations matched Java at completed depth 6 for score, nodes and best move.
+- Original Java production/test sources, `pom.xml`, `LICENSE`, engine identity and official network assets were not changed. Temporary synthetic networks are created outside the source tree and removed by the test scripts.

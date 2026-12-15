@@ -22,7 +22,7 @@ This is a direct differential against the Java runtime for the checked-in corpus
 
 ## Current completion status
 
-The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12/16 parallel-result and lifecycle checks, Stage 13 SEE corpus, Stage 14 Java Zobrist-key differential and Stage 15 search-state corrections are complete for their documented scopes. Stage 16 corrected native `ucinewgame` and Bench shared-TT clearing to match Java, and the complete documented parallel test script passes its Threads=2/4 selection, node-aggregation and stop/restart checks. Stage 15's final completed records also match Java on seven deterministic non-zero synthetic-network positions through depth 6, including per-root-move node counts. These are bounded regression results, not proof of universal concurrent scheduling or search parity. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Broader Java `Searcher`/`ParallelSearcher` parity, all 129 tunable perturbations, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
+The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12/16 parallel-result and lifecycle checks, Stage 13 SEE corpus, Stage 14 Java Zobrist-key differential and Stage 15 search-state corrections are complete for their documented scopes. Stage 16 corrected native `ucinewgame` and Bench shared-TT clearing to match Java, and the complete documented parallel test script passes its Threads=2/4 selection, node-aggregation and stop/restart checks. Stage 15's final completed records also match Java on seven deterministic non-zero synthetic-network positions through depth 6, including per-root-move node counts. These are bounded regression results, not proof of universal concurrent scheduling or search parity. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Broader Java `Searcher`/`ParallelSearcher` parity beyond the checked corpora and one-at-a-time tunable tests, arbitrary tunable interactions, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 
@@ -59,10 +59,10 @@ They require JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 com
 
 ## Native commands
 
-- UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus all 129 Java tunables.
+- UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus the 128 tunables exposed by the original Java `EngineConfig.getTunables()` API (129 `Tunable` fields are declared; `AspBetaWideningFactor` is not exposed).
 - UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `quit`.
 - Search: `depth`, `movetime`, `nodes`, `wtime`/`btime`, `winc`/`binc`, `infinite`, `ponder`, `searchmoves`, and `go perft <depth>`.
-- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verify-newgame`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
+- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verify-newgame`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`, `verify-tunables`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
 - Offline data filter: `calvin data-debugger <input-file> <output-file>`.
 
 `scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like the Java implementation. The `pretty` command/option currently preserves the toggle interface; the full Java ANSI console presentation remains outstanding.
@@ -110,3 +110,10 @@ The non-zero synthetic search now matches the final reported score at each teste
 A direct Java/native trace found that native C++ used the original child depth for the full-window PVS re-search after an LMR deeper/shallower adjustment, while Java reused its mutated `newDepth`. Native search now keeps and reuses the adjusted depth in both re-searches. This fixes the one-ply discrepancy and the previously recorded Kiwipete and en-passant depth-6 node-count differences on the checked non-zero synthetic-network corpus.
 
 Run `./calvin/test-java-nonzero-search.sh` to compare final completed depth 1–6 score/node records, per-root-move node totals and best move for start position, Kiwipete, en-passant endgame and middlegame. The test uses a deterministic temporary synthetic network, not the absent official NNUE. Four-position parity is not universal proof; full Lazy SMP, broader search/tunable differential, official-network, Android and device tests remain open.
+
+
+## Stage 17 — Java tunable configuration parity
+
+The original Java `EngineConfig` declares 129 `Tunable` fields, but its `getTunables()` API exposes 128. `AspBetaWideningFactor` is a declared internal setting with default 135, but is not exposed as a UCI/SPSA option in Java; native UCI therefore exposes 128 tunables plus five built-in options (133 total). Earlier 134-option/129-exposed-tunable counts are superseded by this source-level audit.
+
+Run `./calvin/test-java-tunables.sh` to compare all 128 exposed definitions, SPSA rows, setter semantics, both boundaries for every tunable (256 updates), six derived SEE values and all 126,990 valid LMR table cells against the Java runtime. `./calvin/test-java-tunable-search.sh` compares 128 one-at-a-time opposite-default perturbations on Kiwipete at completed depth 6; all tested final score/node/best-move records matched Java. Both scripts use temporary synthetic network fixtures, which are not shipped. This is bounded validation, not official-network or playing-strength parity.

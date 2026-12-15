@@ -522,3 +522,43 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - Android NDK r27c/API 24 compilation, AArch64 instruction/disassembly checks, DroidFish runtime and Galaxy A16 testing remain unperformed.
 
 **Stage 16 decision:** the shared-TT clearing mismatch in `ucinewgame` and `bench` is corrected and tested. The documented bounded parallel lifecycle/reduction checks pass. Calvin remains an incomplete full port; do not move to Booot yet.
+
+
+## Stage 17 — Java-exposed tunable surface and setter parity — 16 December 2026
+
+### Source inventory correction
+
+- Re-audited the original Java `EngineConfig` declaration list against `EngineConfig.getTunables()` rather than counting field declarations alone. Java declares 129 `Tunable` fields, but `getTunables()` exposes only 128. `AspBetaWideningFactor` is declared with default 135 (range 110–200, step 10) and is used internally, but is absent from the Java-exposed set and therefore is not a UCI option or SPSA row.
+- Earlier port stages incorrectly exposed this field as an editable native option and described the exposed tuning surface as 129. The native list now contains exactly the 128 Java-exposed tunables. The internal aspiration beta widening value remains 135, matching the Java default, but is not externally configurable through UCI.
+- The resulting exact Java-compatible UCI option count is 133: five built-in options (`Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`) plus the 128 entries returned by Java `getTunables()`. The SPSA `params` command likewise reports 128 tunable rows. This supersedes the earlier Stage 16 count of 134 options / 129 exposed tunables; those historical counts were based on declarations rather than the Java API's exposed set.
+
+### Setter behavior correction
+
+- Native UCI tunable parsing now requires a complete integer value rather than accepting a numeric prefix.
+- Java treats `-1` as its missing-value sentinel: it reports the missing-value condition and leaves the option unchanged. Native C++ now does the same.
+- Java warns when an integer is outside the advertised minimum/maximum but still assigns the value. Native C++ now warns and assigns, rather than clamping or rejecting it.
+- Native `verify-tunables` prints the tunable definitions, Java-compatible SPSA representations, SEE values and every valid LMR lookup cell for regression comparison.
+
+### Regression runs
+
+- `bash calvin/test-native.sh <host-binary>`: **PASS**; six perft references, Calvin 6.1.1 identity, 133 UCI options, 128 SPSA entries, `go perft`, DataDebugger, accumulator, new-game TT reset, null-move, effective repetition, Chess960, five MovePicker fixtures, 107,648 magic blocker subsets, 978-position Java move-generation differential, and eight-position zero-network search-mechanics differential.
+- `bash calvin/test-java-parallel.sh`: **PASS**; non-zero synthetic static/incremental evaluation checks, Threads=2/4 Java and C++ result-selection/node aggregation on start position and Kiwipete, forced-mate parity, four-position evaluation-dependent search checks, and Threads=4 stop/restart. The test does not claim identical concurrent worker schedules or shared-TT interleavings.
+- `bash calvin/test-java-nonzero-search.sh`: **PASS**; seven synthetic-network positions through six completed depths, including all per-depth score/node records, 164 root-move node counts and best moves.
+
+### Test coverage added
+
+- Added `JavaTunableParityDriver.java` and `test-java-tunables.sh`. The Java driver reads the original production `EngineConfig`/`Tunable` API and exposes definitions, SPSA formatting, derived SEE values and LMR table entries. No Java production source is changed.
+- Exact metadata comparison passed for all 128 Java-exposed tunables: names, defaults, min/max/step, UCI option surface and SPSA rows.
+- Both minimum and maximum were applied for every exposed tunable: 256 boundary updates matched between Java and native state.
+- All 126,990 valid derived LMR lookup cells matched: both quiet/capture tables, depths 1–255 and move counts 1–249. Six derived SEE values also matched.
+- Out-of-range `LmrBase` values 49 and 101 produced the same warning-and-assignment behavior in both runtimes. The `DynamicPolicyMin=-1` missing-value sentinel also matched and did not change the setting.
+- Added `JavaTunableSearchDriver.java` and `test-java-tunable-search.sh`. All 128 Java-exposed tunables were independently perturbed to the boundary opposite their default and compared on Kiwipete at completed depth 6. Final completed depth, score, node count and best move matched for all 128 cases. The Java driver requests one extra internal depth and reports the last completed iteration, matching the Java `SearchLimits`/`ThreadData` depth-counter semantics.
+
+### Remaining gaps
+
+- The 128 definitions, min/max boundaries, full derived LMR table and one-at-a-time search perturbations are covered on the documented fixtures, but arbitrary combinations of all tunables, every intermediate step and all dynamic interactions are not exhaustively tested. The one-at-a-time search stress test uses one Kiwipete position and one opposite-default boundary per parameter.
+- Continue broader multi-position search differential after tunable perturbations; finish `scoredata` timeout/error/progress parity, complete Pretty output, and remaining SAN/PGN/standalone utility parity.
+- Obtain the unchanged official `calvin1024_8b.nnue` to validate real evaluation and incremental accumulators. The deterministic synthetic network used by tests is not a substitute for the official network.
+- Android NDK r27c/API 24 compilation, AArch64/NEON and any DotProd disassembly, DroidFish runtime and Galaxy A16 testing, and paired playing-strength validation remain outstanding.
+
+**Stage 17 decision:** the 128-entry Java-exposed tunable surface, setter semantics, full LMR table, SEE values, 256 min/max updates and 128 one-at-a-time Kiwipete depth-6 search perturbations match Java in the documented tests. The 129 declared-field versus 128 exposed-option distinction is corrected. This is not exhaustive tunable-interaction or multi-position search coverage, official-network validation, or full-port completion. Calvin remains in progress; Booot stays on hold.

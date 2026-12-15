@@ -28,13 +28,13 @@ uci_output="$(printf 'uci\nquit\n' | "$BIN")"
 printf '%s\n' "$uci_output" | grep -q '^id name Calvin 6.1.1$' || { echo "FAIL: UCI engine identity missing version" >&2; exit 1; }
 echo "PASS: UCI identity = Calvin 6.1.1"
 option_count="$(printf '%s\n' "$uci_output" | grep -c '^option name ')"
-[[ "$option_count" == 134 ]] || { echo "FAIL: expected 134 UCI options (5 built-in + 129 tunables), got $option_count" >&2; exit 1; }
+[[ "$option_count" == 133 ]] || { echo "FAIL: expected 133 UCI options (5 built-in + 128 Java-exposed tunables), got $option_count" >&2; exit 1; }
 echo "PASS: UCI option surface = $option_count"
 params_output="$(printf 'setoption name LmrBase value 95\nparams\nquit\n' | "$BIN")"
 param_count="$(printf '%s\n' "$params_output" | grep -Ec '^[A-Za-z0-9]+, int,')"
-[[ "$param_count" == 129 ]] || { echo "FAIL: expected 129 SPSA parameters, got $param_count" >&2; exit 1; }
+[[ "$param_count" == 128 ]] || { echo "FAIL: expected 128 Java-exposed SPSA parameters, got $param_count" >&2; exit 1; }
 printf '%s\n' "$params_output" | grep -q '^LmrBase, int, 95,' || { echo "FAIL: tunable setoption did not update params output" >&2; exit 1; }
-echo "PASS: 129 SPSA parameters and tunable setoption"
+echo "PASS: 128 Java-exposed SPSA parameters and tunable setoption"
 go_perft_output="$(printf 'position startpos\ngo perft 2\nquit\n' | "$BIN")"
 printf '%s\n' "$go_perft_output" | grep -q '^Nodes searched: 400$' || { echo "FAIL: go perft root divide" >&2; exit 1; }
 echo "PASS: go perft root divide"

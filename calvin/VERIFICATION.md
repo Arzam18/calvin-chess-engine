@@ -436,3 +436,44 @@ The seven-position synthetic non-zero search corpus now matches exact final per-
 The Java and C++ parallel tests check each runtime's deepest-worker selection, later-worker tie behavior, aggregate node count and bestmove consistency, as well as C++ stop/restart behavior. They do not establish deterministic equality of concurrent worker scheduling or shared-TT access interleavings. The test network is synthetic and temporary, not the official `calvin1024_8b.nnue`. No official-network, playing-strength, Android or device result is claimed.
 
 **Stage 16 conclusion:** the native new-game/Bench shared-TT lifecycle discrepancy is fixed and regression-tested. Bounded SMP lifecycle and search checks pass; universal full-search/parallel parity remains open.
+
+
+## Stage 17 — exposed tunable parity and boundary verification — 16 December 2026
+
+### Fresh Stage 17 regression suite
+
+- `bash calvin/test-native.sh <host-binary>`: **PASS**; six perft references, 133 UCI options, 128 SPSA tunables, go-perft, DataDebugger, accumulator, new-game TT reset, null-move, repetition, Chess960, MovePicker, 107,648 magic subsets, 978-position ordered movegen differential and eight-position zero-network search mechanics differential.
+- `bash calvin/test-java-parallel.sh`: **PASS**; synthetic static and incremental evaluation, Java/C++ Threads=2/4 selection and node aggregation on start/Kiwipete, forced-mate, four-position evaluation-dependent search and Threads=4 stop/restart.
+- `bash calvin/test-java-nonzero-search.sh`: **PASS**; seven synthetic-network FENs × six completed depths, 164 root-move node counts and best-move selection all matched.
+- `bash calvin/test-java-tunables.sh`: **PASS**; exact 128-entry config/SPSA surface, 256 min/max updates, six SEE values, all 126,990 LMR cells, out-of-range warning-and-assignment and `-1` missing-value handling.
+- `bash calvin/test-java-tunable-search.sh`: **PASS**; 128 one-at-a-time tunable perturbations all matched Java at Kiwipete completed depth 6.
+
+### Java source inventory
+
+A fresh source-level audit compared `EngineConfig` field declarations with `EngineConfig.getTunables()`. The original Java class declares 129 `Tunable` fields, but only 128 are exposed by `getTunables()`. `AspBetaWideningFactor` (default 135, min 110, max 200, step 10) is declared and used internally but omitted from the exposed set. Native UCI and SPSA reporting now match the actual Java API: 128 tunable options plus five built-in UCI options = 133 total options. The hidden aspiration parameter continues to use its Java default of 135. This supersedes earlier Stage 16 documentation that counted all 129 declarations as exposed tunables.
+
+### `test-java-tunables.sh` — PASS
+
+- All 128 Java-exposed tunable names, defaults, min/max/step values, native UCI option rows and SPSA output rows matched exactly.
+- Applied the minimum and maximum to every exposed parameter in Java and native C++: 128 minimum updates + 128 maximum updates = 256 boundary updates; resulting native tunable state, SEE values and LMR-derived state matched Java.
+- Six derived SEE piece-value entries matched.
+- The complete Java/native LMR tables matched at all 126,990 valid cells: quiet and capture groups, depths 1–255 and move counts 1–249.
+- Out-of-range `LmrBase=49` and `LmrBase=101` cases matched Java's warning-but-still-assign behavior.
+- `DynamicPolicyMin=-1` matched Java's missing-required-value sentinel behavior and left the setting unchanged.
+- Final script output: `PASS: Stage 17 Java/native tunable parity suite (128 exposed definitions, 256 boundary updates, derived tables)`.
+
+### One-at-a-time search stress — PASS
+
+- `bash calvin/test-java-tunable-search.sh`: **PASS**; all 128 Java-exposed tunables were perturbed independently to the boundary opposite their default, then Java/native Kiwipete searches were compared at completed depth 6.
+- All 128 final completed search records matched exactly for depth, score, node count and best move.
+- The Java driver sets `SearchLimits.maxDepth` to target depth + 1 and reports `SearchResult.depth() - 1`. This is intentional: Java increments `ThreadData.depth` after a completed iteration and the limit check observes that next-iteration counter. The native UCI side likewise requests `go depth 7` to complete depths 1–6.
+- This is one position (Kiwipete), one chosen boundary per parameter and a deterministic synthetic network. It is not exhaustive multi-position search/tunable-interaction parity, official-network validation or playing-strength verification.
+
+### Limitations and remaining work
+
+- Testing both endpoints for all 128 exposed values and one-at-a-time search perturbations does not exhaust every intermediate step, every position or all 128-way interactions. The search stress test covers one Kiwipete position; broaden the corpus and perturbation combinations.
+- `scoredata` timeout/error/progress and resume behavior, full Java Pretty ANSI output, remaining SAN/PGN utilities and other standalone utility parity are unfinished.
+- Official `calvin1024_8b.nnue` was not present; test network files are generated temporarily and removed. No official-network evaluation, incremental evaluation, or playing-strength equivalence is claimed.
+- Android NDK r27c/API 24, Android AArch64/NEON/DotProd disassembly, DroidFish integration/runtime, and Samsung Galaxy A16 tests have not been run.
+
+**Stage 17 conclusion:** exact parity is established for the 128-entry exposed tunable metadata, tested setter semantics, 256 min/max updates, six SEE values, all 126,990 valid LMR cells and 128 one-at-a-time Kiwipete depth-6 search perturbations. This is bounded test-corpus evidence, not exhaustive tunable interaction coverage or official-network strength parity. Calvin is still not a completed full port.

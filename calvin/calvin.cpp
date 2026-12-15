@@ -51,6 +51,7 @@ namespace calvin {
 std::atomic<bool> UCI_OUTPUT_ENABLED{true};
 int tunable_value(const char* name,int fallback);
 int see_value(int type);
+static int lmr_table_reduction(bool capture, int depth, int moveCount);
 
 constexpr int MAX_PLY = 256; // Matches Java Search.MAX_DEPTH.
 constexpr int INF = 32767; // Matches Java Score.MAX / -Score.MIN.
@@ -2183,12 +2184,7 @@ private:
             const int lmrMinMoves=(pvNode?tunable_value("LmrMinPvMoves",4):tunable_value("LmrMinMoves",3))+(rootNode?1:0);
             const bool doLmr=depth>=tunable_value("LmrDepth",2)&&moveCount>=lmrMinMoves&&(!goodNoisy||!ttPv);
             if(doLmr){
-                const float base=capture?static_cast<float>(tunable_value("LmrCapBase",93))/100.0f
-                                        :static_cast<float>(tunable_value("LmrBase",92))/100.0f;
-                const float divisor=capture?static_cast<float>(tunable_value("LmrCapDivisor",307))/100.0f
-                                           :static_cast<float>(tunable_value("LmrDivisor",309))/100.0f;
-                const int tableReduction=static_cast<int>(std::lround(static_cast<double>(base)
-                    +(std::log(static_cast<double>(moveCount))*std::log(static_cast<double>(depth)))/static_cast<double>(divisor)));
+                const int tableReduction=lmr_table_reduction(capture,depth,moveCount);
                 int r=tableReduction*1024;
                 r-=ttPv?tunable_value("LmrPvNode",1264):0;
                 r+=cutNode?tunable_value("LmrCutNode",1910):0;
@@ -2612,13 +2608,12 @@ struct TrainingWorker {
 };
 
 struct NativeTunable { const char* name; int value,min,max,step; int defaultValue=value; };
-static std::array<NativeTunable,129> NATIVE_TUNABLES = {{
+static std::array<NativeTunable,128> NATIVE_TUNABLES = {{
         {"AspMinDepth",4,0,8,1},
         {"AspDeltaBase",12,0,20,5},
         {"AspDeltaScale",6,0,25,5},
         {"AspDeltaMinExpansions",4,0,8,1},
         {"AspAlphaWideningFactor",137,110,200,10},
-        {"AspBetaWideningFactor",135,110,200,10},
         {"AspMaxReduction",0,0,5,1},
         {"NmpDepth",0,0,6,1},
         {"NmpBase",3,0,6,1},
@@ -2750,6 +2745,16 @@ static NativeTunable* find_tunable(const std::string& name){
 }
 int tunable_value(const char* name,int fallback){const auto* t=find_tunable(name);return t?t->value:fallback;}
 int see_value(int type){static const char* names[6]={"SeeValuePawn","SeeValueKnight","SeeValueBishop","SeeValueRook","SeeValueQueen",nullptr};static const int defaults[6]={102,320,338,493,906,0};return type>=0&&type<5?tunable_value(names[type],defaults[type]):0;}
+
+static int lmr_table_reduction(bool capture, int depth, int moveCount) {
+    const float base = capture ? static_cast<float>(tunable_value("LmrCapBase",93)) / 100.0f
+                               : static_cast<float>(tunable_value("LmrBase",92)) / 100.0f;
+    const float divisor = capture ? static_cast<float>(tunable_value("LmrCapDivisor",307)) / 100.0f
+                                  : static_cast<float>(tunable_value("LmrDivisor",309)) / 100.0f;
+    return static_cast<int>(std::lround(static_cast<double>(base)
+        + (std::log(static_cast<double>(moveCount)) * std::log(static_cast<double>(depth)))
+            / static_cast<double>(divisor)));
+}
 
 static const std::array<const char*,50> CALVIN_BENCH_FENS = {{
     "r3k2r/2pb1ppp/2pp1q2/p7/1nP1B3/1P2P3/P2N1PPP/R2QK2R w KQkq a6 0 14",
@@ -3103,8 +3108,21 @@ class UCIEngine {
         else if(normalized=="ponder"){ponderEnabled=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string Ponder "<<(ponderEnabled?"true":"false")<<std::endl;}
         else if(normalized=="pretty"){prettyEnabled=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
         else if(auto* tunable=find_tunable(name)){
-            try{int n=std::stoi(value);if(n<tunable->min||n>tunable->max){std::cout<<"info string value "<<n<<" is out of range for option "<<name<<std::endl;return;}tunable->value=n;std::cout<<"info string "<<name<<" "<<n<<std::endl;}
-            catch(...){std::cout<<"info string invalid value for option "<<name<<std::endl;}
+            try{
+                size_t parsed=0;
+                const int n=std::stoi(value,&parsed);
+                if(parsed!=value.size()||n==-1){
+                    std::cout<<"info error missing required option value"<<std::endl;
+                    return;
+                }
+                // Match EngineConfig.setTunable(): report an out-of-range value,
+                // but still assign it. The Java implementation intentionally
+                // continues after its range warning.
+                if(n<tunable->min||n>tunable->max)
+                    std::cout<<"info error value "<<n<<" is out of range for option "<<name<<std::endl;
+                tunable->value=n;
+                std::cout<<"info string "<<name<<" "<<n<<std::endl;
+            }catch(...){std::cout<<"info error missing required option value"<<std::endl;}
         } else std::cout<<"info string no option found with name "<<name<<std::endl;
     }
     void print_display(){
@@ -3123,6 +3141,23 @@ class UCIEngine {
         for(const auto* t:sorted){double step=std::max(0.5,std::round((t->max-t->min)/20.0));std::cout<<t->name<<", int, "<<t->value<<", "<<t->min<<", "<<t->max<<", "<<std::fixed<<std::setprecision(1)<<step<<", 0.002"<<std::defaultfloat<<std::endl;}
     }
 
+    void print_tunable_diagnostics(){
+        for(const auto& t:NATIVE_TUNABLES)
+            std::cout<<"TUNABLE\t"<<t.name<<"\t"<<t.value<<"\t"<<t.min<<"\t"<<t.max<<"\t"<<t.step<<std::endl;
+        for(const auto& t:NATIVE_TUNABLES){
+            const double spsaStep=std::max(0.5,std::round((t.max-t.min)/20.0));
+            std::cout<<"SPSA\t"<<t.name<<", int, "<<t.value<<", "<<t.min<<", "<<t.max<<", "
+                     <<std::fixed<<std::setprecision(1)<<spsaStep<<", 0.002"<<std::defaultfloat<<std::endl;
+        }
+        for(int piece=0;piece<6;++piece)
+            std::cout<<"SEE\t"<<piece<<"\t"<<see_value(piece)<<std::endl;
+        for(int capture=0;capture<2;++capture)
+            for(int depth=1;depth<MAX_PLY;++depth)
+                for(int moveCount=1;moveCount<250;++moveCount)
+                    std::cout<<"LMR\t"<<capture<<"\t"<<depth<<"\t"<<moveCount<<"\t"
+                             <<lmr_table_reduction(capture!=0,depth,moveCount)<<std::endl;
+    }
+
     void command(const std::string& line){auto t=split(line);if(t.empty())return;const std::string& c=t[0];
         if(c=="uci"){std::cout<<"id name Calvin 6.1.1"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;std::cout<<"uciok"<<std::endl;}
         else if(c=="isready")std::cout<<"readyok"<<std::endl;
@@ -3138,6 +3173,7 @@ class UCIEngine {
         else if(c=="fen"){finish_search();std::cout<<board.fen()<<std::endl;}
         else if(c=="threats"){finish_search();print_threats();}
         else if(c=="params"){finish_search();print_params();}
+        else if(c=="verify-tunables"){finish_search();print_tunable_diagnostics();}
         else if(c=="hashfull"){finish_search();std::cout<<std::fixed<<std::setprecision(1)<<tt.fill_permille()/10.0<<std::endl;} 
         else if(c=="pretty"){prettyEnabled=!prettyEnabled;std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
         else if(c=="bench"){finish_search();run_bench_once(true);}
@@ -3172,7 +3208,7 @@ class UCIEngine {
         }
 #endif
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verify-newgame, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verify-newgame, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, verify-tunables, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;
     }
     bool verify_newgame_tt_reset(std::string& reason){
