@@ -1,4 +1,4 @@
-# Calvin Stage 5 — Verification Record
+# Calvin Native Port — Verification Record (Stage 7 current; prior stages retained)
 
 **Date:** 14 December 2026  
 **Input:** `calvin-chess-engine-main (1).zip` (Calvin 6.2.0-SNAPSHOT)  
@@ -56,3 +56,49 @@ The uploaded archive contains 62 Java production source files and 26 Java test s
 | En-passant endgame perft depth 4 | 43,238 — passed | Test executable used a temporary zero-weight NNUE fixture. |
 
 The temporary test executable was compiled from a temporary copy of `calvin.cpp` with a test-only zero-network loader. That test hook is **not** included in the deliverables. These checks do not validate the official NNUE, Android compilation, search parity or playing strength.
+
+
+## Stage 7 — Java-style staged move picker and filter-aware generation
+
+**Date:** 15 December 2026  
+**Input:** uploaded `calvin-chess-engine-main.zip` Stage 6 baseline.  
+**Engine identity:** `Calvin 6.1.1`; this stage does not change UCI name/version.
+
+### Build and picker validation
+
+- GCC C++17 host build: passed with `-O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic`; no warnings emitted.
+- `verify-movepicker`: passed on:
+  - Start position.
+  - Kiwipete.
+  - An in-check/evasion position.
+  - A promotion position.
+  - A discovered-check position (`4k3/8/8/8/4B3/8/8/K3R3 w - - 0 1`), reporting 11 discovered quiet checks classified according to Java's direct-check filter behavior.
+- The diagnostic checks the duplicate-free union of Java-style `NOISY` and `QUIET` filtered move sets against all legal moves, PVS stage output, dedicated quiet-killer de-duplication, `skipQuiets`, and quiescence's SEE-qualified candidates.
+- Six perft regression totals passed:
+  - Start position depth 4: 197,281.
+  - Kiwipete depth 3: 97,862.
+  - En-passant endgame depth 4: 43,238.
+  - Promotion/castling depth 3: 9,467.
+  - Perft position 5 depth 3: 62,379.
+  - Perft position 6 depth 3: 89,890.
+- `verifyaccum`: passed against full accumulator refresh with the temporary zero-weight fixture.
+- `verify960`: passed castling/FEN/overlap/undo and accumulator mechanics.
+- ASan/UBSan: passed MovePicker checks on start position and an in-check position plus perft depth 3; no AddressSanitizer or UndefinedBehaviorSanitizer diagnostic.
+
+### Test-fixture and limitation disclosure
+
+The uploaded repository contains no official `calvin1024_8b.nnue`. For mechanics tests, a temporary zero-weight sidecar of the required minimum byte length was placed in `calvin/` and deleted after each run. It is not in the source tree or archives. These tests do not establish NNUE evaluation parity, search strength, benchmark performance or A16 results.
+
+The generator now defers quiet generation until after good noisies and killers and implements Java-style filter categories/direct-check target semantics. It still uses native candidate loops, make/unmake legality validation and a Java-inspired ordering key instead of Java's optimized bitboard-mask/pin/check generator. The tests verify category/set correctness on the listed positions, not exact Java generation order or a Java runtime differential.
+
+### Still not verified / not complete
+
+- Direct bitboard-mask `MoveGenerator` algorithm and exact generated-order parity.
+- Java-vs-C++ score-by-score MovePicker and search differential across a broad FEN corpus.
+- Full branch-by-branch `Searcher` parity and `ParallelSearcher`/Lazy SMP scheduling/result behavior.
+- `scoredata` 15-second worker timeout, progress and error propagation equivalence.
+- Full Java Pretty terminal output, remaining SAN/PGN and all standalone utility coverage.
+- Real NNUE output parity (official file absent).
+- Android NDK r27c/API 24 build, AArch64 ELF/disassembly checks, DroidFish launch and Samsung Galaxy A16 runtime/performance testing.
+
+**Stage 7 decision:** the former eager all-legal-list PVS picker is replaced by a stage-deferred, filter-aware native picker, and the host mechanics regression suite above passes. Calvin is still not a fully feature/algorithm/strength-validated port.

@@ -432,65 +432,284 @@ bool castle_path_legal(const Board& b, Move m, int us) {
     return true;
 }
 
-bool add_legal(Board& b, Move m, std::vector<Move>& out) {
-    int us=b.white_to_move?WHITE:BLACK;
-    if(m.castle()&&!castle_path_legal(b,m,us)) return false;
-    Undo u=b.do_move(m); bool legal=!b.in_check(us); b.undo_move(u);
-    if(legal) out.push_back(m);
-    return legal;
+enum class MoveGenFilter { ALL, NOISY, QUIET, CAPTURES_ONLY };
+
+bool java_noisy_check_destination(const Board& b, Move m) {
+    // Match MoveGenerator.getFilterMask(): NOISY includes captures plus direct
+    // checking destinations for the moving piece. It intentionally does not
+    // broaden the mask to every discovered-check move found by make/unmake.
+    const int piece = b.sq[m.from()];
+    if (!piece) return false;
+    const int type = type_of(piece);
+    const int us = b.white_to_move ? WHITE : BLACK;
+    const int enemyKing = b.king_square(1 - us);
+    if (enemyKing < 0 || enemyKing >= 64) return false;
+    const int df = file_of(m.to()) - file_of(enemyKing);
+    const int dr = rank_of(m.to()) - rank_of(enemyKing);
+    const int adf = std::abs(df), adr = std::abs(dr);
+
+    if (type == PAWN)
+        return adf == 1 && dr == (us == WHITE ? -1 : 1);
+    if (type == KNIGHT)
+        return adf * adr == 2;
+    if (type == KING)
+        return false;
+
+    const bool diagonal = adf == adr && adf != 0;
+    const bool orthogonal = ((df == 0) != (dr == 0));
+    if (type == BISHOP && !diagonal) return false;
+    if (type == ROOK && !orthogonal) return false;
+    if (type == QUEEN && !diagonal && !orthogonal) return false;
+    if (type != BISHOP && type != ROOK && type != QUEEN) return false;
+
+    const int stepFile = (df > 0) - (df < 0);
+    const int stepRank = (dr > 0) - (dr < 0);
+    int f = file_of(enemyKing) + stepFile;
+    int r = rank_of(enemyKing) + stepRank;
+    while (f != file_of(m.to()) || r != rank_of(m.to())) {
+        if (b.sq[square(f, r)] != 0) return false;
+        f += stepFile;
+        r += stepRank;
+    }
+    return true;
 }
 
-std::vector<Move> generate_legal(Board& b, bool capturesOnly=false) {
-    std::vector<Move> out; out.reserve(64); const int us=b.white_to_move?WHITE:BLACK; const int them=1-us;
-    for(int from=0;from<64;++from) {
-        int pc=b.sq[from]; if(!pc||colour_of(pc)!=us) continue;
-        int t=type_of(pc), f=file_of(from), r=rank_of(from);
-        if(t==PAWN) {
-            int dir=us==WHITE?1:-1, oneR=r+dir;
-            if(oneR>=0&&oneR<8) {
-                int to=square(f,oneR);
-                if(!b.sq[to]) {
-                    if(oneR==(us==WHITE?7:0)) {
-                        for(int fl:{PROMOTE_Q,PROMOTE_R,PROMOTE_B,PROMOTE_N}) add_legal(b,Move(from,to,fl),out);
-                    } else if(!capturesOnly) {
-                        add_legal(b,Move(from,to),out);
-                        int twoR=r+2*dir;
-                        if(r==(us==WHITE?1:6)&&!b.sq[square(f,twoR)]) add_legal(b,Move(from,square(f,twoR),DOUBLE_PUSH),out);
-                    }
-                }
-                for(int df:{-1,1}) { int nf=f+df;if(nf<0||nf>7)continue;int ct=square(nf,oneR);if(b.sq[ct]&&colour_of(b.sq[ct])==them){if(oneR==(us==WHITE?7:0)){for(int fl:{PROMOTE_Q,PROMOTE_R,PROMOTE_B,PROMOTE_N})add_legal(b,Move(from,ct,fl),out);}else add_legal(b,Move(from,ct),out);}else if(ct==b.ep)add_legal(b,Move(from,ct,EN_PASSANT),out); }
-            }
-            continue;
-        }
-        if(t==KNIGHT) {
-            static const int d[8][2]={{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
-            for(auto& x:d){int nf=f+x[0],nr=r+x[1];if(nf<0||nf>7||nr<0||nr>7)continue;int to=square(nf,nr);if(!b.sq[to]||colour_of(b.sq[to])==them){if(!capturesOnly||b.sq[to])add_legal(b,Move(from,to),out);}}
-            continue;
-        }
-        if(t==KING) {
-            for(int df=-1;df<=1;++df)for(int dr=-1;dr<=1;++dr)if(df||dr){int nf=f+df,nr=r+dr;if(nf<0||nf>7||nr<0||nr>7)continue;int to=square(nf,nr);if(!b.sq[to]||colour_of(b.sq[to])==them){if(!capturesOnly||b.sq[to])add_legal(b,Move(from,to),out);}}
-            if(!capturesOnly) {
-                const int rank=us==WHITE?0:7;
-                if(rank_of(from)==rank) {
-                    for(int wing=0;wing<2;++wing) {
-                        const int idx=2*us+wing;
-                        if(!(b.rights&CASTLE_BITS[idx])) continue;
-                        const int rookFrom=b.castle_rook_squares[idx];
-                        if(rookFrom<0||rookFrom>=64) continue;
-                        const int kingTo=square(wing==0?6:2,rank);
-                        const int target=UCI_CHESS960?rookFrom:kingTo;
-                        add_legal(b,Move(from,target,CASTLING),out);
-                    }
-                }
-            }
-            continue;
-        }
-        const int dirs[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
-        for(int di=0;di<8;++di){bool diagonal=di>=4;if(t==BISHOP&&!diagonal)continue;if(t==ROOK&&diagonal)continue;int nf=f+dirs[di][0],nr=r+dirs[di][1];while(nf>=0&&nf<8&&nr>=0&&nr<8){int to=square(nf,nr);if(!b.sq[to]){if(!capturesOnly)add_legal(b,Move(from,to),out);}else{if(colour_of(b.sq[to])==them)add_legal(b,Move(from,to),out);break;}nf+=dirs[di][0];nr+=dirs[di][1];}}
+bool add_legal_filtered(Board& b, Move m, std::vector<Move>& out,
+                         MoveGenFilter filter, bool sideInCheck) {
+    const int us = b.white_to_move ? WHITE : BLACK;
+    const bool capture = m.ep() || b.sq[m.to()] != 0;
+    const bool promotion = m.promotion();
+
+    // Avoid making moves which cannot belong to this stage. Captures-only in
+    // Calvin includes promotions (including quiet promotions), just as the
+    // Java MoveFilter.CAPTURES_ONLY implementation does.
+    if (filter == MoveGenFilter::CAPTURES_ONLY && !capture && !promotion)
+        return false;
+    if (filter == MoveGenFilter::QUIET && (sideInCheck || capture || promotion))
+        return false;
+
+    if (m.castle() && !castle_path_legal(b, m, us))
+        return false;
+
+    const bool directCheck = (filter == MoveGenFilter::NOISY || filter == MoveGenFilter::QUIET)
+                             && !capture && !promotion && java_noisy_check_destination(b, m);
+    Undo undo = b.do_move(m);
+    const bool legal = !b.in_check(us);
+    b.undo_move(undo);
+    if (!legal)
+        return false;
+
+    bool belongs = true;
+    switch (filter) {
+        case MoveGenFilter::ALL:
+            break;
+        case MoveGenFilter::NOISY:
+            // In check, Java's check-evasion masks return all legal evasions.
+            // Otherwise Java's NOISY filter uses direct checking destinations.
+            belongs = sideInCheck || capture || promotion || directCheck;
+            break;
+        case MoveGenFilter::QUIET:
+            belongs = !capture && !promotion && !directCheck;
+            break;
+        case MoveGenFilter::CAPTURES_ONLY:
+            belongs = capture || promotion;
+            break;
     }
+    if (belongs)
+        out.push_back(m);
+    return belongs;
+}
+
+int java_movegen_order(const Board& b, Move m, MoveGenFilter filter) {
+    const int pc = b.sq[m.from()];
+    const int type = type_of(pc);
+    if (m.castle())
+        return filter == MoveGenFilter::ALL ? 14 : 15; // Castling is generated last by Java.
+    const bool capture = m.ep() || b.sq[m.to()] != 0;
+    if (type == KING)
+        return 0; // Java generates king moves before every other piece.
+    if (type == PAWN) {
+        if (m.ep()) {
+            const int delta = m.to() - m.from();
+            const bool left = b.white_to_move ? delta == 7 : delta == -9;
+            return left ? 9 : 10; // left en-passant, then right en-passant.
+        }
+        if (m.promotion()) {
+            if (!capture) return 6;
+            const int delta = m.to() - m.from();
+            const bool left = b.white_to_move ? delta == 7 : delta == -9;
+            return left ? 7 : 8; // push, left-capture, right-capture promotions.
+        }
+        if (!capture)
+            return m.flag() == DOUBLE_PUSH ? 2 : 1; // singles before doubles.
+        const int delta = m.to() - m.from();
+        const bool left = b.white_to_move ? delta == 7 : delta == -9;
+        return left ? 3 : 4; // left captures before right captures.
+    }
+    if (type == KNIGHT)
+        return 11;
+    if (type == BISHOP)
+        return 12;
+    if (type == ROOK)
+        return 13;
+    if (type == QUEEN) {
+        if (filter == MoveGenFilter::ALL) {
+            const bool diagonal = std::abs(file_of(m.to()) - file_of(m.from())) ==
+                                  std::abs(rank_of(m.to()) - rank_of(m.from()));
+            return diagonal ? 12 : 13; // ALL: bishop+queen diagonals, then rook+queen orthogonals.
+        }
+        return 14; // Filtered Java path generates bishops, rooks, then queens.
+    }
+    return 15;
+}
+
+int java_movegen_suborder(const Board& b, Move m) {
+    const int type = type_of(b.sq[m.from()]);
+    if (type == PAWN) {
+        // Bitboard iteration in the Java generator is by destination square.
+        // Promotion order is Q, R, B, N.
+        int promo = 0;
+        if (m.promotion()) {
+            switch (m.promo_type()) {
+                case QUEEN: promo = 0; break;
+                case ROOK: promo = 1; break;
+                case BISHOP: promo = 2; break;
+                case KNIGHT: promo = 3; break;
+                default: promo = 4; break;
+            }
+        }
+        return m.to() * 4 + promo;
+    }
+    // Java iterates source bitboards and then destination attack bitboards.
+    return m.from() * 64 + m.to();
+}
+
+std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
+    std::vector<Move> out;
+    out.reserve(64);
+    const int us = b.white_to_move ? WHITE : BLACK;
+    const int them = 1 - us;
+    const bool sideInCheck = b.in_check();
+    if (filter == MoveGenFilter::QUIET && sideInCheck)
+        return out;
+
+    // Candidate generation is requested one stage at a time by SearchMovePicker.
+    // The category filter is applied before legal move insertion, so a quiet list
+    // is not materialized while the search is still consuming good noisies.
+    for (int from = 0; from < 64; ++from) {
+        const int pc = b.sq[from];
+        if (!pc || colour_of(pc) != us) continue;
+        const int t = type_of(pc), f = file_of(from), r = rank_of(from);
+        if (t == PAWN) {
+            const int dir = us == WHITE ? 1 : -1;
+            const int oneR = r + dir;
+            if (oneR >= 0 && oneR < 8) {
+                const int to = square(f, oneR);
+                if (!b.sq[to]) {
+                    if (oneR == (us == WHITE ? 7 : 0)) {
+                        for (int fl : {PROMOTE_Q, PROMOTE_R, PROMOTE_B, PROMOTE_N})
+                            add_legal_filtered(b, Move(from, to, fl), out, filter, sideInCheck);
+                    } else if (filter != MoveGenFilter::CAPTURES_ONLY) {
+                        add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
+                        const int twoR = r + 2 * dir;
+                        if (r == (us == WHITE ? 1 : 6) && !b.sq[square(f, twoR)])
+                            add_legal_filtered(b, Move(from, square(f, twoR), DOUBLE_PUSH), out, filter, sideInCheck);
+                    }
+                }
+                if (filter != MoveGenFilter::QUIET) {
+                    for (int df : {-1, 1}) {
+                        const int nf = f + df;
+                        if (nf < 0 || nf > 7) continue;
+                        const int ct = square(nf, oneR);
+                        if (b.sq[ct] && colour_of(b.sq[ct]) == them) {
+                            if (oneR == (us == WHITE ? 7 : 0)) {
+                                for (int fl : {PROMOTE_Q, PROMOTE_R, PROMOTE_B, PROMOTE_N})
+                                    add_legal_filtered(b, Move(from, ct, fl), out, filter, sideInCheck);
+                            } else {
+                                add_legal_filtered(b, Move(from, ct), out, filter, sideInCheck);
+                            }
+                        } else if (ct == b.ep) {
+                            add_legal_filtered(b, Move(from, ct, EN_PASSANT), out, filter, sideInCheck);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if (t == KNIGHT) {
+            static const int d[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
+            for (const auto& x : d) {
+                const int nf = f + x[0], nr = r + x[1];
+                if (nf < 0 || nf > 7 || nr < 0 || nr > 7) continue;
+                const int to = square(nf, nr);
+                if (!b.sq[to] || colour_of(b.sq[to]) == them)
+                    add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
+            }
+            continue;
+        }
+        if (t == KING) {
+            for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) if (df || dr) {
+                const int nf = f + df, nr = r + dr;
+                if (nf < 0 || nf > 7 || nr < 0 || nr > 7) continue;
+                const int to = square(nf, nr);
+                if (!b.sq[to] || colour_of(b.sq[to]) == them)
+                    add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
+            }
+            if (filter == MoveGenFilter::ALL || filter == MoveGenFilter::QUIET) {
+                const int rank = us == WHITE ? 0 : 7;
+                if (rank_of(from) == rank) {
+                    for (int wing = 0; wing < 2; ++wing) {
+                        const int idx = 2 * us + wing;
+                        if (!(b.rights & CASTLE_BITS[idx])) continue;
+                        const int rookFrom = b.castle_rook_squares[idx];
+                        if (rookFrom < 0 || rookFrom >= 64) continue;
+                        const int kingTo = square(wing == 0 ? 6 : 2, rank);
+                        const int target = UCI_CHESS960 ? rookFrom : kingTo;
+                        add_legal_filtered(b, Move(from, target, CASTLING), out, filter, sideInCheck);
+                    }
+                }
+            }
+            continue;
+        }
+
+        const int dirs[8][2] = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+        for (int di = 0; di < 8; ++di) {
+            const bool diagonal = di >= 4;
+            if (t == BISHOP && !diagonal) continue;
+            if (t == ROOK && diagonal) continue;
+            int nf = f + dirs[di][0], nr = r + dirs[di][1];
+            while (nf >= 0 && nf < 8 && nr >= 0 && nr < 8) {
+                const int to = square(nf, nr);
+                if (!b.sq[to]) {
+                    add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
+                } else {
+                    if (colour_of(b.sq[to]) == them)
+                        add_legal_filtered(b, Move(from, to), out, filter, sideInCheck);
+                    break;
+                }
+                nf += dirs[di][0]; nr += dirs[di][1];
+            }
+        }
+    }
+
+    // Normalize ordering to the Java MoveGenerator's phase order (king, pawn
+    // sub-stages, knights, slider groups, castles) before the MovePicker's own
+    // stable incremental selection sort.
+    std::stable_sort(out.begin(), out.end(), [&](Move a, Move c) {
+        const int ga = java_movegen_order(b, a, filter);
+        const int gc = java_movegen_order(b, c, filter);
+        if (ga != gc) return ga < gc;
+        const int sa = java_movegen_suborder(b, a);
+        const int sc = java_movegen_suborder(b, c);
+        if (sa != sc) return sa < sc;
+        return a.v < c.v;
+    });
     return out;
 }
 
+std::vector<Move> generate_legal(Board& b, bool capturesOnly = false) {
+    return generate_legal_filtered(b, capturesOnly ? MoveGenFilter::CAPTURES_ONLY : MoveGenFilter::ALL);
+}
 
 bool piece_attacks_square(const Board& b, int from, int target) {
     int pc = b.sq[from];
@@ -1047,34 +1266,233 @@ private:
         if (attacker < 0 || victim < 0) return 0;
         return captureHistory[side][attacker][m.to()][victim];
     }
-    int capture_score(const Board& b,Move m,bool qsearch=false)const{
-        int cap=m.ep()?PAWN:(b.sq[m.to()]?type_of(b.sq[m.to()]):-1);
-        if(cap<0)return 0;
-        int attacker=type_of(b.sq[m.from()]);
-        int hist=capture_history_score(b,m);
-        int score=see_value(cap)+hist/4;
-        int seeThreshold=qsearch?(-score/tunable_value("SeeQsNoisyDivisor",5)+tunable_value("SeeQsNoisyOffset",20)):(-score/tunable_value("SeeNoisyDivisor",4)+tunable_value("SeeNoisyOffset",-2)); // Java SeeQsNoisy* vs SeeNoisy* defaults.
-        return (see_ge(b,m,seeThreshold)?1500000:-300000) + score * 16 - see_value(attacker);
-    }
-    int move_score(const Board& b,Move m,Move hash,int ply,bool forceBadNoisy=false,bool qsearch=false)const{
-        if(m.v==hash.v&&hash)return 2000000;
-        int side = b.white_to_move ? WHITE : BLACK;
-        int pieceType = type_of(b.sq[m.from()]);
-        if(m.promotion()) {
-            const int promotedType=m.promo_type();
-            if(promotedType<KNIGHT || promotedType>QUEEN) return -1000000;
-            const int promotionGain=see_value(promotedType)-see_value(PAWN);
-            return (promotedType==QUEEN?1500000:-300000)+promotionGain;
+    enum class PickType { TT_MOVE, GOOD_NOISY, GOOD_QUIET, BAD_NOISY, BAD_QUIET };
+    enum class PickStage { TT_MOVE, GEN_NOISY, GOOD_NOISY, KILLER, GEN_QUIET,
+                           GOOD_QUIET, BAD_NOISY, BAD_QUIET,
+                           QSEARCH_GEN_NOISY, QSEARCH_NOISY, END };
+    struct PickedMove {
+        Move move{};
+        int piece = 0;
+        int captured = 0;
+        int score = 0;
+        int historyScore = 0;
+        PickType type = PickType::TT_MOVE;
+        bool isGoodNoisy() const { return type == PickType::GOOD_NOISY; }
+        bool isBadNoisy() const { return type == PickType::BAD_NOISY; }
+        bool isQuiet() const { return type == PickType::GOOD_QUIET || type == PickType::BAD_QUIET; }
+    };
+
+    PickedMove score_for_picker(Move move, PickStage stage, bool qsearch, int ply) const {
+        PickedMove scored;
+        scored.move = move;
+        scored.piece = board.sq[move.from()];
+        const int side = board.white_to_move ? WHITE : BLACK;
+        scored.captured = move.ep() ? make_piece(PAWN, 1 - side) : board.sq[move.to()];
+        const bool capture = scored.captured != 0;
+        if (move.promotion()) {
+            scored.score = see_value(move.promo_type()) - see_value(PAWN);
+            scored.type = move.promo_type() == QUEEN ? PickType::GOOD_NOISY : PickType::BAD_NOISY;
+            return scored;
         }
-        if(m.ep()||b.sq[m.to()])return capture_score(b,m,qsearch);
-        if(pieceType < 0) return 0;
-        int hist=quietHistory[side][pieceType][m.to()] + continuation_score(m, pieceType, side, ply);
-        // Java's killer stage can return a quiet checking move as a quiet killer:
-        // it is first excluded from generated noisy/quiet lists, then scored here.
-        if(!qsearch&&ply<MAX_PLY){if(killers[ply][0]==m.v)return 1300000;if(killers[ply][1]==m.v)return 1250000;}
-        if(forceBadNoisy) return -300000 + hist;
-        return (hist >= tunable_value("GoodQuietThreshold",-217) ? 900000 : -500000) + hist;
+        if (capture) {
+            scored.historyScore = capture_history_score(board, move);
+            scored.score = see_value(type_of(scored.captured)) + scored.historyScore / 4;
+            const int divisor = std::max(1, tunable_value(qsearch ? "SeeQsNoisyDivisor" : "SeeNoisyDivisor", qsearch ? 5 : 4));
+            const int offset = tunable_value(qsearch ? "SeeQsNoisyOffset" : "SeeNoisyOffset", qsearch ? 20 : -2);
+            const int threshold = -scored.score / divisor + offset;
+            scored.type = see_ge(board, move, threshold) ? PickType::GOOD_NOISY : PickType::BAD_NOISY;
+            return scored;
+        }
+        const int movingType = type_of(scored.piece);
+        scored.historyScore = movingType < 0 ? 0 :
+            quietHistory[side][movingType][move.to()] + continuation_score(move, movingType, side, ply);
+        scored.score = scored.historyScore;
+        if (!qsearch && stage == PickStage::GEN_NOISY)
+            scored.type = PickType::BAD_NOISY; // Quiet checks generated in the noisy phase.
+        else
+            scored.type = scored.historyScore >= tunable_value("GoodQuietThreshold", -217)
+                ? PickType::GOOD_QUIET : PickType::BAD_QUIET;
+        return scored;
     }
+
+    bool legal_quiet_killer(Move move) {
+        if (!move || move.promotion() || move.ep() || board.sq[move.to()] != 0)
+            return false;
+        const int us = board.white_to_move ? WHITE : BLACK;
+        const int moving = board.sq[move.from()];
+        if (!moving || colour_of(moving) != us)
+            return false;
+        const int type = type_of(moving);
+        const int df = file_of(move.to()) - file_of(move.from());
+        const int dr = rank_of(move.to()) - rank_of(move.from());
+        if (move.castle()) {
+            if (!castle_path_legal(board, move, us)) return false;
+        } else {
+            bool pseudo = false;
+            if (type == PAWN) {
+                const int dir = us == WHITE ? 1 : -1;
+                pseudo = df == 0 && (dr == dir || (dr == 2 * dir && rank_of(move.from()) == (us == WHITE ? 1 : 6)
+                    && board.sq[square(file_of(move.from()), rank_of(move.from()) + dir)] == 0));
+            } else if (type == KNIGHT) {
+                pseudo = (std::abs(df) == 1 && std::abs(dr) == 2) || (std::abs(df) == 2 && std::abs(dr) == 1);
+            } else if (type == KING) {
+                pseudo = std::max(std::abs(df), std::abs(dr)) == 1;
+            } else if (type == BISHOP || type == ROOK || type == QUEEN) {
+                const bool diagonal = std::abs(df) == std::abs(dr) && df != 0;
+                const bool straight = (df == 0) != (dr == 0);
+                if ((type == BISHOP && diagonal) || (type == ROOK && straight) || (type == QUEEN && (diagonal || straight))) {
+                    const int sf = (df > 0) - (df < 0), sr = (dr > 0) - (dr < 0);
+                    int f = file_of(move.from()) + sf, r = rank_of(move.from()) + sr;
+                    pseudo = true;
+                    while (f != file_of(move.to()) || r != rank_of(move.to())) {
+                        if (board.sq[square(f, r)]) { pseudo = false; break; }
+                        f += sf; r += sr;
+                    }
+                }
+            }
+            if (!pseudo) return false;
+        }
+        Undo undo = board.do_move(move);
+        const bool legal = !board.in_check(us);
+        board.undo_move(undo);
+        return legal;
+    }
+
+    class SearchMovePicker {
+        Searcher& owner;
+        Board& board;
+        int ply;
+        Move ttMove;
+        bool inCheck;
+        bool qsearch;
+        bool skipQuiets = false;
+        PickStage stage;
+        size_t moveIndex = 0;
+        int killerIndex = 0;
+        std::vector<PickedMove> goodNoisies, badNoisies, goodQuiets, badQuiets, qNoisies;
+
+        bool special(Move move) const {
+            if (move == ttMove) return true;
+            if (qsearch || ply >= MAX_PLY) return false;
+            const bool noisy = move.promotion() || move.ep() || board.sq[move.to()] != 0;
+            if (noisy) return false;
+            return owner.killers[ply][0] == move.v || owner.killers[ply][1] == move.v;
+        }
+
+        void advance(PickStage next) { stage = next; moveIndex = 0; }
+
+        void score_generated(const std::vector<Move>& moves, PickStage scoringStage) {
+            for (Move move : moves) {
+                PickedMove scored = owner.score_for_picker(move, scoringStage, qsearch, ply);
+                if (qsearch) {
+                    if (inCheck || scored.isGoodNoisy()) qNoisies.push_back(scored);
+                } else if (scoringStage == PickStage::GEN_NOISY) {
+                    (scored.isGoodNoisy() ? goodNoisies : badNoisies).push_back(scored);
+                } else {
+                    (scored.type == PickType::GOOD_QUIET ? goodQuiets : badQuiets).push_back(scored);
+                }
+            }
+        }
+
+        bool pick_from(std::vector<PickedMove>& moves, PickedMove& result) {
+            while (moveIndex < moves.size()) {
+                size_t best = moveIndex;
+                for (size_t candidate = moveIndex + 1; candidate < moves.size(); ++candidate)
+                    if (moves[candidate].score > moves[best].score) best = candidate;
+                if (best != moveIndex) std::swap(moves[moveIndex], moves[best]);
+                PickedMove candidate = moves[moveIndex++];
+                if (special(candidate.move)) continue;
+                result = candidate;
+                return true;
+            }
+            return false;
+        }
+
+        bool pick_killer(PickedMove& result) {
+            while (killerIndex < 2 && ply < MAX_PLY) {
+                Move killer;
+                killer.v = owner.killers[ply][killerIndex++];
+                if (!killer || killer == ttMove) continue;
+                const bool noisy = killer.promotion() || killer.ep() || board.sq[killer.to()] != 0;
+                if (noisy || !owner.legal_quiet_killer(killer)) continue;
+                result = owner.score_for_picker(killer, PickStage::KILLER, false, ply);
+                return true;
+            }
+            return false;
+        }
+
+    public:
+        SearchMovePicker(Searcher& searcher, Board& position, int searchPly, Move hashMove,
+                         bool check, bool quiescence)
+            : owner(searcher), board(position), ply(searchPly), ttMove(hashMove),
+              inCheck(check), qsearch(quiescence),
+              stage(hashMove ? PickStage::TT_MOVE : (quiescence ? PickStage::QSEARCH_GEN_NOISY : PickStage::GEN_NOISY)) {}
+
+        void skip_quiets() { skipQuiets = true; }
+
+        bool next(PickedMove& result) {
+            for (;;) {
+                switch (stage) {
+                    case PickStage::TT_MOVE: {
+                        advance(qsearch ? PickStage::QSEARCH_GEN_NOISY : PickStage::GEN_NOISY);
+                        result.move = ttMove;
+                        result.piece = board.sq[ttMove.from()];
+                        result.captured = ttMove.ep() ? make_piece(PAWN, board.white_to_move ? BLACK : WHITE) : board.sq[ttMove.to()];
+                        result.score = 0; result.historyScore = 0; result.type = PickType::TT_MOVE;
+                        return true;
+                    }
+                    case PickStage::GEN_NOISY: {
+                        const auto moves = generate_legal_filtered(board, MoveGenFilter::NOISY);
+                        score_generated(moves, PickStage::GEN_NOISY);
+                        advance(PickStage::GOOD_NOISY);
+                        break;
+                    }
+                    case PickStage::GOOD_NOISY:
+                        if (pick_from(goodNoisies, result)) return true;
+                        advance(PickStage::KILLER);
+                        break;
+                    case PickStage::KILLER:
+                        if (pick_killer(result)) return true;
+                        advance(PickStage::GEN_QUIET);
+                        break;
+                    case PickStage::GEN_QUIET: {
+                        const auto moves = generate_legal_filtered(board, MoveGenFilter::QUIET);
+                        score_generated(moves, PickStage::GEN_QUIET);
+                        advance(PickStage::GOOD_QUIET);
+                        break;
+                    }
+                    case PickStage::GOOD_QUIET:
+                        if (skipQuiets || inCheck) { advance(PickStage::BAD_NOISY); break; }
+                        if (pick_from(goodQuiets, result)) return true;
+                        advance(PickStage::BAD_NOISY);
+                        break;
+                    case PickStage::BAD_NOISY:
+                        if (pick_from(badNoisies, result)) return true;
+                        advance(PickStage::BAD_QUIET);
+                        break;
+                    case PickStage::BAD_QUIET:
+                        if (skipQuiets || inCheck) { advance(PickStage::END); break; }
+                        if (pick_from(badQuiets, result)) return true;
+                        advance(PickStage::END);
+                        break;
+                    case PickStage::QSEARCH_GEN_NOISY: {
+                        const auto filter = inCheck ? MoveGenFilter::ALL : MoveGenFilter::CAPTURES_ONLY;
+                        const auto moves = generate_legal_filtered(board, filter);
+                        score_generated(moves, PickStage::QSEARCH_GEN_NOISY);
+                        advance(PickStage::QSEARCH_NOISY);
+                        break;
+                    }
+                    case PickStage::QSEARCH_NOISY:
+                        if (pick_from(qNoisies, result)) return true;
+                        advance(PickStage::END);
+                        break;
+                    case PickStage::END:
+                        return false;
+                }
+            }
+        }
+    };
+
     void update_quiet(Move m,int ply,int depth,bool good){
         int side=board.white_to_move?WHITE:BLACK;
         int pieceType=type_of(board.sq[m.from()]);
@@ -1130,42 +1548,41 @@ private:
         }
         int bestScore=check?-INF:stand;
         const int futilityScore=bestScore+tunable_value("QsFpMargin",116); // Calvin QsFpMargin=116.
-        auto moves=generate_legal(board,!check);
-        std::vector<std::pair<int,Move>> rankedMoves;rankedMoves.reserve(moves.size());
-        for(Move move:moves)rankedMoves.emplace_back(move_score(board,move,hash,ply,false,true),move);
-        int moveCount=0;
-        for(size_t moveIndex=0;moveIndex<rankedMoves.size();++moveIndex){
-            // Match Java MovePicker's incremental selection-sort: only select the
-            // next best move when it is actually requested by the search loop.
-            size_t bestIndex=moveIndex;
-            for(size_t candidate=moveIndex+1;candidate<rankedMoves.size();++candidate)
-                if(rankedMoves[candidate].first>rankedMoves[bestIndex].first)bestIndex=candidate;
-            if(bestIndex!=moveIndex)std::swap(rankedMoves[moveIndex],rankedMoves[bestIndex]);
-            const auto& ranked=rankedMoves[moveIndex];
-            Move m=ranked.second;
+        SearchMovePicker movePicker(*this, board, ply, hash, check, true);
+        int moveCount = 0;
+        PickedMove picked;
+        while (movePicker.next(picked)) {
+            Move m = picked.move;
+            const int movingType = type_of(picked.piece);
+            const bool capture = picked.captured != 0;
+            const bool promotion = m.promotion();
+            const bool quiet = picked.isQuiet();
+            const int capturedType = capture ? type_of(picked.captured) : -1;
             ++moveCount;
-            const int movingType=type_of(board.sq[m.from()]);
-            const bool capture=m.ep()||board.sq[m.to()]!=0;
-            const bool promotion=m.promotion();
-            const bool quiet=!capture&&!promotion;
-            const int capturedType=m.ep()?PAWN:(board.sq[m.to()]?type_of(board.sq[m.to()]):-1);
-            const bool recapture=ply>0&&stackMoves[ply-1]&&stackMoves[ply-1].to()==m.to();
-            if(!check&&capture&&!promotion&&!recapture&&capturedType>=0
-                    &&stand+see_value(capturedType)+tunable_value("DpMargin",108)<alpha)continue; // Calvin DpMargin=108.
-            if(!check&&capture&&!recapture&&futilityScore<=alpha&&!see_ge(board,m,1)){
-                bestScore=std::max(bestScore,futilityScore);
+            const bool recapture = ply > 0 && stackMoves[ply - 1] && stackMoves[ply - 1].to() == m.to();
+            if (!check && capture && !promotion && !recapture && capturedType >= 0
+                    && stand + see_value(capturedType) + tunable_value("DpMargin", 108) < alpha) continue;
+            if (!check && capture && !recapture && futilityScore <= alpha && !see_ge(board, m, 1)) {
+                bestScore = std::max(bestScore, futilityScore);
                 continue;
             }
-            if(!check&&!recapture&&!see_ge(board,m,tunable_value("QsSeeThreshold",-42)))continue;
-            if(check&&moveCount>1&&quiet&&std::abs(bestScore)<=MATE_BOUND)break;
-            Undo u=board.do_move(m);
-            stackMoves[ply]=m;stackPieceTypes[ply]=static_cast<int8_t>(movingType);stackCaptures[ply]=static_cast<uint8_t>(capture);
-            update_accumulator(board,u,accum[ply],accum[ply+1]);
-            int score=-qsearch(-beta,-alpha,ply+1);
-            board.undo_move(u);
-            if(should_stop())return alpha;
-            if(score>bestScore)bestScore=score;
-            if(score>alpha){alpha=score;qBound=BOUND_EXACT;if(alpha>=beta){qBound=BOUND_LOWER;break;}}
+            if (!check && !recapture && !see_ge(board, m, tunable_value("QsSeeThreshold", -42))) continue;
+            if (check && moveCount > 1 && quiet && std::abs(bestScore) <= MATE_BOUND) break;
+
+            Undo undo = board.do_move(m);
+            stackMoves[ply] = m;
+            stackPieceTypes[ply] = static_cast<int8_t>(movingType);
+            stackCaptures[ply] = static_cast<uint8_t>(capture);
+            update_accumulator(board, undo, accum[ply], accum[ply + 1]);
+            const int score = -qsearch(-beta, -alpha, ply + 1);
+            board.undo_move(undo);
+            if (should_stop()) return alpha;
+            if (score > bestScore) bestScore = score;
+            if (score > alpha) {
+                alpha = score;
+                qBound = BOUND_EXACT;
+                if (alpha >= beta) { qBound = BOUND_LOWER; break; }
+            }
         }
         if(check&&moveCount==0)return -MATE+ply;
         if(bestScore>=beta&&std::abs(bestScore)<=MATE_BOUND&&std::abs(beta)<=MATE_BOUND){
@@ -1285,53 +1702,24 @@ private:
                 }
             }
         }
-        auto moves=generate_legal(board);
-        if (ply == 0 && !rootSearchMoves.empty()) {
-            moves.erase(std::remove_if(moves.begin(), moves.end(), [&](Move candidate) {
-                return std::find(rootSearchMoves.begin(), rootSearchMoves.end(), candidate) == rootSearchMoves.end();
-            }), moves.end());
-        }
-        if(moves.empty())return inCheck?-MATE+ply:0;
-        struct RankedSearchMove { int score; Move move; bool forceBadNoisy; };
-        std::vector<RankedSearchMove> rankedMoves;
-        rankedMoves.reserve(moves.size());
-        for(Move move:moves) {
-            const bool boardQuiet = !move.ep() && !board.sq[move.to()] && !move.promotion();
-            const bool killerQuiet = boardQuiet && ply<MAX_PLY
-                && (killers[ply][0]==move.v || killers[ply][1]==move.v);
-            const bool forceBadNoisy = !killerQuiet && (inCheck || (boardQuiet && move_gives_check(board, move)));
-            rankedMoves.push_back({move_score(board,move,ttMove,ply,forceBadNoisy),move,forceBadNoisy});
-        }
+        SearchMovePicker movePicker(*this, board, ply, ttMove, inCheck, false);
         int best=-INF,moveCount=0;Move bestMove{};int quietTried=0,captureTried=0;
-        bool skipQuietMoves=false;
         std::vector<Move> quietsTried,capturesTried;
-        for(size_t moveIndex=0;moveIndex<rankedMoves.size();++moveIndex){
-            // Incremental selection sort mirrors MovePicker.selectionSort(), including
-            // its stable-first tie behavior and early cutoff without sorting the tail.
-            size_t bestIndex=moveIndex;
-            for(size_t candidate=moveIndex+1;candidate<rankedMoves.size();++candidate)
-                if(rankedMoves[candidate].score>rankedMoves[bestIndex].score)bestIndex=candidate;
-            if(bestIndex!=moveIndex)std::swap(rankedMoves[moveIndex],rankedMoves[bestIndex]);
-            const auto& ranked=rankedMoves[moveIndex];
-            Move m=ranked.move;
-            if(singularSearch&&m==excludedMove)continue;
-            const uint64_t nodesBeforeMove=nodes;
-            const int movingType=type_of(board.sq[m.from()]);
-            const bool capture=m.ep()||board.sq[m.to()]!=0;
-            const bool promotion=m.promotion();
-            const bool boardQuiet=!capture&&!promotion;
-            const bool ttMovePicked=ttMove&&m==ttMove;
-            // Java's ScoredMove type for the hash move is TT_MOVE: neither quiet,
-            // nor good-noisy, and with a zero history score regardless of move kind.
-            const bool quiet=boardQuiet&&!ranked.forceBadNoisy&&!ttMovePicked;
-            const bool goodNoisy=!ttMovePicked&&!quiet&&!ranked.forceBadNoisy&&ranked.score>=0;
-            const int side=board.white_to_move?WHITE:BLACK;
-            const int histScore=ttMovePicked?0:(capture
-                ?capture_history_score(board,m)
-                :(boardQuiet&&movingType>=0?quietHistory[side][movingType][m.to()]+continuation_score(m,movingType,side,ply):0));
-            // Java's MovePicker.skipQuiets(true) removes the remaining quiet stages
-            // from iteration. Skipped quiets must not increment moveCount.
-            if(quiet&&skipQuietMoves)continue;
+        PickedMove picked;
+        while (movePicker.next(picked)) {
+            Move m = picked.move;
+            if (singularSearch && m == excludedMove) continue;
+            if (rootNode && !rootSearchMoves.empty() &&
+                std::find(rootSearchMoves.begin(), rootSearchMoves.end(), m) == rootSearchMoves.end()) continue;
+            const uint64_t nodesBeforeMove = nodes;
+            const int movingType = type_of(picked.piece);
+            const bool capture = picked.captured != 0;
+            const bool quiet = picked.isQuiet();
+            const int side = board.white_to_move ? WHITE : BLACK;
+            const bool goodNoisy = picked.isGoodNoisy();
+            const bool badNoisy = picked.isBadNoisy();
+            const bool isMateScore = std::abs(best) > MATE_BOUND;
+            const int histScore = picked.historyScore;
             ++moveCount;
 
             int extension=inCheck?1:0;
@@ -1360,20 +1748,20 @@ private:
             // Calvin's quiet futility, history, and late-move pruning thresholds.
             if(!pvNode&&!rootNode&&quiet&&!inCheck&&reducedDepth<=tunable_value("FpDepth",8)){
                 const int fpMargin=tunable_value("FpMargin",96)+reducedDepth*tunable_value("FpScale",76)+histScore/tunable_value("FpHistDivisor",87)-moveCount*tunable_value("FpMoveMultiplier",3);
-                if(staticEval+fpMargin<=alpha){skipQuietMoves=true;continue;}
+                if(staticEval+fpMargin<=alpha){movePicker.skip_quiets();continue;}
             }
-            if(!rootNode&&quiet&&reducedDepth<=tunable_value("HpMaxDepth",5)&&histScore < tunable_value("HpMargin",-2366)*depth+tunable_value("HpOffset",-1007)){skipQuietMoves=true;continue;}
+            if(!rootNode&&quiet&&reducedDepth<=tunable_value("HpMaxDepth",5)&&histScore < tunable_value("HpMargin",-2366)*depth+tunable_value("HpOffset",-1007)){movePicker.skip_quiets();continue;}
             if(!pvNode&&!rootNode&&quiet&&!inCheck&&depth<=tunable_value("LmpDepth",8)){
                 int threshold=(tunable_value("LmpBase",3)+depth*tunable_value("LmpScale",39))/10;
                 if(improving||staticEval>=beta)threshold=(tunable_value("LmpImprovingBase",1)+depth*tunable_value("LmpImprovingScale",87))/10;
-                if(moveCount>=threshold){skipQuietMoves=true;continue;}
+                if(moveCount>=threshold){movePicker.skip_quiets();continue;}
             }
             const int badNoisyMargin=staticEval+tunable_value("BnpScale",113)*depth+tunable_value("BnpOffset",383)*moveCount/tunable_value("BnpDivisor",133);
-            if(!inCheck&&depth<tunable_value("BnpDepth",6)&&!goodNoisy&&badNoisyMargin<=alpha){
+            if(!inCheck&&depth<tunable_value("BnpDepth",6)&&badNoisy&&badNoisyMargin<=alpha){
                 if(std::abs(best)<=MATE_BOUND&&best<=badNoisyMargin)best=badNoisyMargin;
                 break;
             }
-            if(!pvNode&&!rootNode&&depth<=tunable_value("SeeMaxDepth",10)&&moveCount>1&&!goodNoisy&&std::abs(best)<=MATE_BOUND){
+            if(!pvNode&&!rootNode&&depth<=tunable_value("SeeMaxDepth",10)&&moveCount>1&&!goodNoisy&&!isMateScore){
                 const int seeThreshold=quiet?tunable_value("SeeQuietMargin",-43)*depth:tunable_value("SeeNoisyMargin",-26)*depth*depth;
                 if(!see_ge(board,m,seeThreshold-histScore/tunable_value("SeeHistoryDivisor",128)))continue;
             }
@@ -1586,6 +1974,120 @@ public:
         result.pv=pv_line(20);
         return result;
     }
+    bool verify_move_picker(std::string& reason) {
+        const auto savedKillers = killers[0];
+        killers[0] = {0, 0};
+        const bool check = board.in_check();
+        const auto legal = generate_legal(board);
+        std::vector<uint16_t> expected;
+        expected.reserve(legal.size());
+        for (Move move : legal) expected.push_back(move.v);
+        std::sort(expected.begin(), expected.end());
+
+        auto collect = [&](SearchMovePicker& picker) {
+            std::vector<uint16_t> seen;
+            PickedMove move;
+            while (picker.next(move)) seen.push_back(move.move.v);
+            std::sort(seen.begin(), seen.end());
+            return seen;
+        };
+
+        const auto noisyMoves = generate_legal_filtered(board, MoveGenFilter::NOISY);
+        const auto quietMoves = generate_legal_filtered(board, MoveGenFilter::QUIET);
+        std::vector<uint16_t> noisySet, quietSet, partition;
+        for (Move move : noisyMoves) noisySet.push_back(move.v);
+        for (Move move : quietMoves) quietSet.push_back(move.v);
+        std::sort(noisySet.begin(), noisySet.end());
+        std::sort(quietSet.begin(), quietSet.end());
+        partition = noisySet;
+        partition.insert(partition.end(), quietSet.begin(), quietSet.end());
+        std::sort(partition.begin(), partition.end());
+        if (std::adjacent_find(noisySet.begin(), noisySet.end()) != noisySet.end()
+            || std::adjacent_find(quietSet.begin(), quietSet.end()) != quietSet.end()
+            || std::adjacent_find(partition.begin(), partition.end()) != partition.end()
+            || partition != expected) {
+            killers[0] = savedKillers;
+            reason = "Java NOISY/QUIET filters do not form an exact, duplicate-free partition";
+            return false;
+        }
+        int discoveredQuietChecks = 0;
+        for (Move move : legal) {
+            const bool capture = move.ep() || board.sq[move.to()] != 0;
+            if (!check && !capture && !move.promotion() && move_gives_check(board, move)
+                && !java_noisy_check_destination(board, move)) {
+                ++discoveredQuietChecks;
+                if (std::binary_search(noisySet.begin(), noisySet.end(), move.v)
+                    || !std::binary_search(quietSet.begin(), quietSet.end(), move.v)) {
+                    killers[0] = savedKillers;
+                    reason = "discovered-check move does not follow Java direct-check filter semantics";
+                    return false;
+                }
+            }
+        }
+
+        SearchMovePicker pvs(*this, board, 0, Move{}, check, false);
+        if (collect(pvs) != expected) {
+            killers[0] = savedKillers;
+            reason = "PVS lazy stages do not emit every legal move exactly once";
+            return false;
+        }
+
+        // Force one legal quiet move through the dedicated killer stage. It must
+        // be removed from whichever generated array would otherwise contain it.
+        Move forcedKiller{};
+        if (!check) {
+            for (Move move : legal) {
+                const bool capture = move.ep() || board.sq[move.to()] != 0;
+                if (!capture && !move.promotion()) { forcedKiller = move; break; }
+            }
+        }
+        if (forcedKiller) {
+            killers[0][0] = forcedKiller.v;
+            SearchMovePicker killerPicker(*this, board, 0, Move{}, check, false);
+            if (collect(killerPicker) != expected) {
+                killers[0] = savedKillers;
+                reason = "quiet killer was duplicated or lost between generated and killer stages";
+                return false;
+            }
+
+            SearchMovePicker skipPicker(*this, board, 0, Move{}, check, false);
+            skipPicker.skip_quiets();
+            const auto skipSeen = collect(skipPicker);
+            std::vector<uint16_t> skipExpected;
+            for (Move move : legal) {
+                const bool capture = move.ep() || board.sq[move.to()] != 0;
+                if (check || capture || move.promotion() || move == forcedKiller
+                    || java_noisy_check_destination(board, move))
+                    skipExpected.push_back(move.v);
+            }
+            std::sort(skipExpected.begin(), skipExpected.end());
+            if (skipSeen != skipExpected) {
+                killers[0] = savedKillers;
+                reason = "skipQuiets did not preserve noisies/checks and the already-dedicated killer";
+                return false;
+            }
+        }
+
+        const auto qFilter = check ? MoveGenFilter::ALL : MoveGenFilter::CAPTURES_ONLY;
+        const auto qCandidates = generate_legal_filtered(board, qFilter);
+        std::vector<uint16_t> qExpected;
+        for (Move move : qCandidates) {
+            const PickedMove scored = score_for_picker(move, PickStage::QSEARCH_GEN_NOISY, true, 0);
+            if (check || scored.isGoodNoisy()) qExpected.push_back(move.v);
+        }
+        std::sort(qExpected.begin(), qExpected.end());
+        SearchMovePicker qpicker(*this, board, 0, Move{}, check, true);
+        if (collect(qpicker) != qExpected) {
+            killers[0] = savedKillers;
+            reason = "quiescent picker does not match captures/promotions/SEE selection";
+            return false;
+        }
+        killers[0] = savedKillers;
+        reason = "Java NOISY/QUIET partition, PVS, killer, skipQuiets and quiescent stages verified; discovered quiet checks="
+                 + std::to_string(discoveredQuietChecks);
+        return true;
+    }
+
     static std::mutex& output_mutex(){static std::mutex m;return m;}
     void print_info(const SearchInfo& i){if(!UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))return;std::lock_guard<std::mutex> lock(output_mutex());std::cout<<"info depth "<<i.depth<<" seldepth "<<i.seldepth<<" score ";if(std::abs(i.score)>MATE_BOUND){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}else std::cout<<"cp "<<i.score;std::cout<<" nodes "<<i.nodes<<" nps "<<(i.time>0?i.nodes*1000/i.time:0)<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";for(Move m:i.pv)std::cout<<' '<<move_to_uci(m);std::cout<<std::endl;}
 };
@@ -2059,8 +2561,9 @@ class UCIEngine {
         else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<evaluate(board,a)<<std::endl;}
         else if(c=="verifyaccum"){finish_search();std::string reason;bool ok=verify_accumulator_updates(reason);std::cout<<"info string NNUE accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify960"){finish_search();std::string reason;bool ok=verify_chess960(reason);std::cout<<"info string Chess960 verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verify-movepicker"){finish_search();Board testBoard=board;Searcher verifier(testBoard,tt,stop,pondering);std::string reason;bool ok=verifier.verify_move_picker(reason);std::cout<<"info string MovePicker verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verify960, quit"<<std::endl;
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verify960, verify-movepicker, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;
     }
 public:

@@ -58,6 +58,21 @@ if ! printf 'verify960\nquit\n' | "$BIN" | grep -q 'Chess960 verification PASS';
   echo "FAIL: Chess960 castling/FEN/undo/accumulator checks" >&2; exit 1
 fi
 echo "PASS: Chess960 castling/FEN/undo/accumulator checks"
+run_picker_check() {
+  local description="$1" position_command="$2" output
+  output="$(printf '%s\n' "$position_command" 'verify-movepicker' 'quit' | "$BIN")"
+  if ! printf '%s\n' "$output" | grep -q 'MovePicker verification PASS'; then
+    echo "FAIL: MovePicker stages/filters: $description" >&2
+    printf '%s\n' "$output" >&2
+    exit 1
+  fi
+  echo "PASS: MovePicker stages/filters: $description"
+}
+run_picker_check "start position" 'position startpos'
+run_picker_check "Kiwipete" 'position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1'
+run_picker_check "in-check evasions" 'position fen 4k3/8/8/8/8/8/4R3/4K3 b - - 0 1'
+run_picker_check "promotion stages" 'position fen 8/P7/8/8/8/8/7p/4k2K w - - 0 1'
+run_picker_check "discovered-check filter semantics" 'position fen 4k3/8/8/8/4B3/8/8/K3R3 w - - 0 1'
 # Exact Java-vs-native network parity cases recorded from this source snapshot.
 for spec in \
   'startpos|29' \

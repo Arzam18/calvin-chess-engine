@@ -1,7 +1,7 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 6)
+# Calvin 6.1.1 — Native Port Audit (Stage 7)
 
-**Audit date:** 14 December 2026  
-**Reference archive:** `calvin-chess-engine-main (1).zip`  
+**Audit date:** 15 December 2026  
+**Reference archive:** `calvin-chess-engine-main.zip`  
 **Native source layout:** flat `calvin/` directory; original Java project retained unchanged.
 
 ## 1. Reference-source inventory
@@ -38,7 +38,7 @@ The original Java files are preserved byte-for-byte in the source package. Nativ
 - Retains the Stage 3 native PVS search, histories, correction-history tables, pruning/reduction/extension logic, persistent searcher state, and Lazy-SMP-style workers.
 - The native option registry now contains all 129 Java `EngineConfig` tunables with their Java defaults/min/max/step metadata. `uci` emits all 129 UCI spin options; `setoption` validates and updates them; `params` emits sorted SPSA rows.
 - Tunable values are connected to native search/evaluation/time-management call sites, including SEE piece values, SEE thresholds, move-ordering history values, LMR, pruning, extensions, aspiration windows, correction weights, and clock allocation.
-- The native move picker still generates the complete legal-move list before selecting the next move. It uses incremental selection and staged-priority classification, but does not yet port Java's lazy `MoveGenerator` filters, separate stage arrays and exact next-stage iteration semantics.
+- At the Stage 6 baseline, the native move picker still generated the complete legal-move list before selecting the next move. Stage 7 replaces that eager path with stage-deferred PVS and quiescence pickers; see the Stage 7 update below.
 - Searcher branches and stack bookkeeping have not been proven line-by-line identical to all Java `Searcher.java` paths. Helper-thread scheduling and result aggregation also differ in implementation and remain unverified against Java `ParallelSearcher`.
 
 ### UCI and support utilities
@@ -57,11 +57,42 @@ The original Java files are preserved byte-for-byte in the source package. Nativ
 - Preserves the Java scorer's full-batch-only processing and resume offset behavior. The Java 15-second future timeout is not yet mirrored; native worker threads are joined without that timeout. The 20 hash tables require about 1.28 GB before other process memory, so this is a desktop/offline utility rather than an A16-friendly command.
 - Smoke test: one valid start-position row plus 9,999 prefiltered rows produced one output row and 9,999 exclusions.
 
+
+## Stage 7 update — lazy staged move-picker and filter-aware generation
+
+Stage 7 changes the native search path rather than only changing its advertised version:
+
+- Added `MoveGenFilter::ALL`, `NOISY`, `QUIET` and `CAPTURES_ONLY` entry points. PVS requests the noisy phase first and does not request the quiet phase until after good noisies and the killer stage have been consumed.
+- Implemented Java's filter semantics: `NOISY` includes captures, promotions, direct checking destinations and all legal evasions while in check; `QUIET` excludes captures, promotions and the piece-specific direct-check destination mask; `CAPTURES_ONLY` includes captures plus quiet/capture promotions.
+- Direct-check classification mirrors Java's piece-specific masks (reverse pawn origins, knight attacks, and bishop/rook rays from the enemy king). It intentionally does not broaden `NOISY` to all discovered-check moves merely because a make/unmake test observes check after the move. Such discovered quiet checks remain in the quiet filter, matching Java's filter-mask behavior.
+- Added explicit PVS stages: TT move, generate noisy, good noisy, killer, generate quiet, good quiet, bad noisy, bad quiet, end. The bad-noisy and bad-quiet lists are retained separately and incrementally selection-sorted when consumed.
+- Added the quiescence-specific TT / generated-noisy / noisy / end stages. It uses `ALL` when in check and `CAPTURES_ONLY` otherwise; SEE-rejected noisies are omitted outside check.
+- The TT move and legal quiet killers are emitted through dedicated stages and skipped from generated arrays to avoid duplication. `skipQuiets` bypasses the later quiet stages without discarding bad noisies or a killer already offered through its dedicated stage.
+- Search's root `searchmoves` filtering remains applied to moves as they are returned by the picker.
+- Added UCI diagnostic `verify-movepicker`. It checks that Java-style NOISY and QUIET lists form an exact duplicate-free partition of legal moves, that PVS emits every legal move once, that a forced legal quiet killer is not duplicated/lost, that `skipQuiets` retains the expected categories, and that quiescence emits the expected SEE-qualified candidates. The diagnostic also checks discovered quiet checks are classified according to Java's direct-check filter semantics.
+
+**Implementation qualification:** this is a stage-deferred, filter-aware native generator, not yet a literal translation of Java's optimized bitboard-mask generator. Candidate enumeration still uses native piece loops, make/unmake legality checks and a post-generation Java-inspired ordering key. It materially removes the former eager all-legal-list path from PVS, but does not prove identical generation cost, bitboard operation order or exact move-array ordering to Java.
+
+## Stage 7 verification actually run
+
+- Warning-clean GCC C++17 host build: `-O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic`.
+- `verify-movepicker` passed on start position, Kiwipete, an in-check position, a promotion position and a discovered-check position. The discovered-check case reported 11 checking moves which remain categorized in the Java-style quiet filter rather than being promoted into `NOISY` just because the resulting position is check.
+- Six standard perft counts passed: 197,281; 97,862; 43,238; 9,467; 62,379; and 89,890 at the documented depths.
+- `verifyaccum` and `verify960` passed using the temporary zero-weight NNUE fixture. These check accumulator update mechanics and Chess960 castling/undo behavior, not real network output parity.
+- ASan/UBSan build and smoke run passed `verify-movepicker` on start position and an in-check position plus perft depth 3, with no sanitizer diagnostic.
+- UCI identity remains `id name Calvin 6.1.1` and `--version` remains `Calvin 6.1.1 C++ Native Port` from the Stage 6 path. No version bump was introduced by Stage 7.
+- The temporary zero-weight fixture was removed. It is not included in either source archive.
+
+## Stage 7 completion decision
+
+**Stage 7 is a substantive move-picker and filter-generation improvement, not the final full port.** Remaining items include a direct bitboard-mask translation and Java runtime differential of generator order/scoring; branch-by-branch `Searcher` and `ParallelSearcher` parity; `scoredata` 15-second timeout/progress/error parity; full Pretty/SAN/PGN and remaining utility coverage; official NNUE score parity; and Android NDK r27c plus DroidFish/Galaxy A16 testing. No playing-strength equivalence is claimed.
+
 ## 3. Remaining parity gaps — do not mark the port complete
 
 ### Search and move ordering
 
-- Port Java's lazy staged move generation directly: TT move, generated noisy moves, good noisy, killers, generated quiets, good quiet, bad noisy, bad quiet, and the quiescent-specific stages. Current incremental selection is a closer approximation, not an equivalent lazy generator.
+- Complete the direct translation of Java's bitboard-mask `MoveGenerator` (checks, pins, pin rays, capture/push masks, and attack-mask generation). Stage 7 implements filter-specific stage-deferred candidate generation and Java's direct-check noisy semantics, but still walks native piece candidates and validates with make/unmake rather than using Java's bitboard-mask algorithm.
+- Verify exact generated move ordering and each picker stage against the Java runtime on a broad legal-position corpus. The Stage 7 diagnostic verifies set/partition membership and duplicate handling, not exact per-stage array order or score-by-score parity.
 - Differentially audit every branch of Java `Searcher.java` against native `search()`/`qsearch()`, including null-move verification state, TT bounds/depth/PV use, singular extensions, LMR re-searches, history updates, fail-high/fail-low handling, node accounting and all search-stack entries.
 - Verify the 129 tunables' resulting behavior with paired parameter perturbations and matched searches. The options and formula references are present, but this is not proof that every branch computes identical results to Java.
 - Compare Lazy SMP worker lifecycle, stop propagation, root move/node aggregation and result selection against Java `ParallelSearcher`.

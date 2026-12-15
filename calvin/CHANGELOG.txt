@@ -78,3 +78,14 @@ Stage 6 — Calvin 6.1.1 identity and move-ordering parity work
 - UCI now reports `id name Calvin 6.1.1`; `--version` reports `Calvin 6.1.1 C++ Native Port`.
 - Kept the Stage 5 native implementation and flat `calvin/` layout; this is a version-identity reversion, not a rollback of the native port.
 - Search parity remains under investigation; ordered move-list checks reported during Stage 6 do not establish complete search equivalence.
+
+
+Stage 7 — Java-style staged move picker and filter-aware generation — 15 December 2026
+
+- Replaced PVS's eager whole-legal-list picker with deferred noisy and quiet generation and explicit good-noisy, killer, good-quiet, bad-noisy and bad-quiet stages.
+- Added a quiescence-specific picker path using ALL while in check and CAPTURES_ONLY otherwise, followed by Java's good-noisy SEE acceptance.
+- Added MoveGenFilter ALL/NOISY/QUIET/CAPTURES_ONLY. NOISY/QUIET use Java-compatible direct checking destinations; discovered quiet checks are not broadened into NOISY by a post-move check test.
+- Preserved dedicated TT/killer handling and duplicate suppression, plus skipQuiets semantics.
+- Added `verify-movepicker` checks for category partition, stage output, killers, skipQuiets, quiescence and discovered-check classification.
+- Host build, six perft counts, accumulator and Chess960 checks, and ASan/UBSan smoke tests passed with a temporary zero-weight network fixture.
+- The native generator still uses candidate loops and make/unmake rather than Java's bitboard-mask/pin/check algorithm. Search differential, remaining utilities, official NNUE parity and Android/device validation remain open; no full-port or strength-equivalence claim is made.
