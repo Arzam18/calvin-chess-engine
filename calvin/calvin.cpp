@@ -1414,6 +1414,10 @@ class Searcher {
     std::array<Move,MAX_PLY+4> stackMoves{};
     std::array<int8_t,MAX_PLY+4> stackPieceTypes{};
     std::array<uint8_t,MAX_PLY+4> stackCaptures{};
+    // Java SearchStackEntry.quiet records the MovePicker classification, not
+    // merely whether the board move captures. TT moves and noisy-stage quiet
+    // checks are intentionally not marked quiet.
+    std::array<uint8_t,MAX_PLY+4> stackMoveQuiet{};
     std::array<int,MAX_PLY+4> stackStaticEval{};
     std::array<int,MAX_PLY+4> stackRawStaticEval{};
     std::array<int,MAX_PLY+4> stackComplexity{};
@@ -1788,6 +1792,16 @@ private:
         }
     };
 
+    // Java's fail-low path updates only quiet history for the previous mover.
+    // At that point the board is already in the child position, so the mover's
+    // colour and piece type must come from the search stack, not the live board.
+    void update_quiet_history_only(Move m,int side,int pieceType,int depth,bool good){
+        if(!m||side<WHITE||side>BLACK||pieceType<PAWN||pieceType>QUEEN)return;
+        const int bonus=good?std::min(tunable_value("QuietHistBonusScale",207)*depth,tunable_value("QuietHistBonusMax",1202))
+                            :-std::min(tunable_value("QuietHistMalusScale",200)*depth,tunable_value("QuietHistMalusMax",1255));
+        auto& qh=quietHistory[side][pieceType][m.to()];
+        qh=static_cast<int16_t>(gravity_update(qh,bonus,tunable_value("QuietHistMaxScore",8033)));
+    }
     void update_quiet(Move m,int ply,int depth,bool good){
         int side=board.white_to_move?WHITE:BLACK;
         int pieceType=type_of(board.sq[m.from()]);
@@ -1972,8 +1986,8 @@ private:
 
         // Calvin dynamic policy: reward/punish the previous quiet move based on the
         // current and previous static evaluations.
-        if(!singularSearch&&!inCheck&&!rootNode&&stackMoves[ply-1]&&!stackCaptures[ply-1]
-                &&!stackMoves[ply-1].promotion()&&stackHasStaticEval[ply-1]
+        if(!singularSearch&&!inCheck&&!rootNode&&stackMoves[ply-1]&&stackMoveQuiet[ply-1]
+                &&stackHasStaticEval[ply-1]
                 &&stackPieceTypes[ply-1]>=0){
             const int previousSide=1-(board.white_to_move?WHITE:BLACK);
             const int dynamicBonus=std::clamp(-tunable_value("DynamicPolicyMult",10)*(staticEval+stackStaticEval[ply-1]),tunable_value("DynamicPolicyMin",-93),tunable_value("DynamicPolicyMax",199));
@@ -2109,6 +2123,7 @@ private:
             stackMoves[ply]=m;
             stackPieceTypes[ply]=static_cast<int8_t>(movingType);
             stackCaptures[ply]=static_cast<uint8_t>(capture);
+            stackMoveQuiet[ply]=static_cast<uint8_t>(quiet);
             stackReduction[ply]=reduction;
             update_accumulator(board,u,accum[ply],accum[ply+1]);
             const int childDepth=depth+extension-1;
@@ -2125,7 +2140,9 @@ private:
                         for(int back:{1,2}){
                             const int at=ply-back;
                             if(at<0||!stackMoves[at]||stackPieceTypes[at]<0)continue;
-                            auto& ch=continuationHistory[cont_index(side,stackPieceTypes[at],stackMoves[at].to(),movingType,m.to())];
+                            // Java calls updateContHistory while the move is still made,
+                            // so its colour argument is the post-move side-to-move.
+                            auto& ch=continuationHistory[cont_index(1-side,stackPieceTypes[at],stackMoves[at].to(),movingType,m.to())];
                             ch=static_cast<int16_t>(gravity_update(ch,cb,tunable_value("ContHistMaxScore",8003)));
                         }
                     }
@@ -2139,6 +2156,7 @@ private:
             stackMoves[ply]=Move{};
             stackPieceTypes[ply]=-1;
             stackCaptures[ply]=0;
+            stackMoveQuiet[ply]=0;
             stackReduction[ply]=0;
             if(rootNode)rootMoveNodes[m.from()][m.to()]+=(nodes-nodesBeforeMove);
             if(should_stop())return alpha;
@@ -2172,7 +2190,7 @@ private:
         if(moveCount==0)return singularSearch?alpha:(inCheck?-MATE+ply:0);
         Bound bound=best<=originalAlpha?BOUND_UPPER:best>=beta?BOUND_LOWER:BOUND_EXACT;
         if(bound==BOUND_UPPER&&ply>0&&stackMoves[ply-1]&&!stackCaptures[ply-1]&&!stackMoves[ply-1].promotion())
-            update_quiet(stackMoves[ply-1],ply-1,depth,true);
+            update_quiet_history_only(stackMoves[ply-1],1-(board.white_to_move?WHITE:BLACK),stackPieceTypes[ply-1],depth,true);
         const bool bestIsQuiet=!bestMove||(!bestMove.promotion()&&!bestMove.ep()&&!board.sq[bestMove.to()]);
         if(!singularSearch&&!inCheck&&score_is_defined(best)&&bestIsQuiet
                 &&!(bound==BOUND_LOWER&&uncorrectedEval>=best)
@@ -2213,6 +2231,7 @@ public:
         stackMoves = {};
         stackPieceTypes.fill(-1);
         stackCaptures = {};
+        stackMoveQuiet = {};
         stackStaticEval = {};
         stackRawStaticEval = {};
         stackComplexity = {};
@@ -2978,6 +2997,19 @@ class UCIEngine {
         else if(c=="verify960"){finish_search();std::string reason;bool ok=verify_chess960(reason);std::cout<<"info string Chess960 verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movepicker"){finish_search();Board testBoard=board;Searcher verifier(testBoard,tt,stop,pondering);std::string reason;bool ok=verifier.verify_move_picker(reason);std::cout<<"info string MovePicker verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movegen"){finish_search();std::string reason;bool ok=verify_magic_slider_tables(reason);std::cout<<"info string MoveGenerator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+#ifdef CALVIN_SEARCH_DEBUG
+        else if(c=="verify-see"){
+            finish_search();
+            std::cout<<"SEE_BEGIN"<<std::endl;
+            const auto moves=generate_legal(board);
+            for(const Move move:moves){
+                int lo=-8192,hi=8192;
+                while(lo<hi){const int mid=lo+(hi-lo+1)/2;if(see_ge(board,move,mid))lo=mid;else hi=mid-1;}
+                std::cout<<"SEEVALUE "<<move_to_uci(move)<<" "<<lo<<std::endl;
+            }
+            std::cout<<"SEE_END"<<std::endl;
+        }
+#endif
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
         else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;

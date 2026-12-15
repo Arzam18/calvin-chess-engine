@@ -238,3 +238,35 @@ Stage 12 — Lazy SMP aggregation, lifecycle and non-zero evaluation diagnostics
 - Official `calvin1024_8b.nnue` is absent. The non-zero synthetic and zero-weight sidecars were created only in temporary test directories and are excluded from source archives. No official-network parity, full search equivalence, playing-strength result, Android NDK build, AArch64 disassembly, DroidFish runtime or Galaxy A16 test is claimed.
 
 **Stage 12 result:** parallel reduction/lifecycle mechanics and the listed host regressions passed. Evaluation-dependent search parity is still demonstrably incomplete; Stage 12 is not a full-port completion milestone.
+
+
+## Stage 13 — Search-history and SEE parity checks
+
+Passed on 15 December 2026:
+
+- `bash calvin/test-java-see.sh`: Java and native SEE integer scores matched for **25,744 legal moves across 967 standard-chess positions**. The Java oracle derives the exact integer score from `SEE.see(...)` by binary-searching the threshold accepted by Java; the native side checks the corresponding `see_ge(...)` predicate.
+- `bash calvin/test-java-movegen.sh`: exact ordered move records and move flags matched for 978 positions × 4 filters (3,912 records; 54,405 moves).
+- `bash calvin/test-java-search.sh`: eight zero-network search-mechanics fixtures passed all 48 per-iteration depth/score/node records and all 171 root-move node counts.
+- `bash calvin/test-java-parallel.sh`: synthetic non-zero full-refresh evaluation matched on four positions; incremental/full-refresh evaluation matched on 48 Kiwipete child positions; Java and native Lazy SMP reduction invariants passed at Threads=2 and Threads=4 on start position and Kiwipete; forced-mate result depth/score/bestmove/nodes matched; native Threads=4 stop/restart passed.
+- Native perft, UCI/options, MovePicker, magic-table, Chess960 and accumulator coverage remains as recorded in the earlier verification sections.
+
+### Stage 13 search changes
+
+- Fail-low update now mirrors Java's quiet-history-only update for the previous mover, with previous mover colour and piece type taken from the stack. It no longer updates continuation history or the killer list on this path.
+- LMR full-depth re-search continuation history now uses the post-move side-to-move, as Java does while the move is applied.
+- Dynamic-policy eligibility now uses the stored `MovePicker` quiet classification (`ScoredMove.isQuiet`) rather than guessing from capture and promotion state.
+
+### Known non-zero search differences — not passing parity
+
+The synthetic non-zero network produces matching static evaluation and the tested incremental accumulator outputs, but search still differs. Current Stage 13 `test-java-parallel.sh` output on the four diagnostic FENs:
+
+| Position | Java depth 1–6 (score cp / nodes) | Native depth 1–6 (score cp / nodes) |
+|---|---|---|
+| Start | (-23,20), (29,60), (-16,121), (-17,394), (6,957), (1,3306) | (-23,20), (29,60), (-16,121), (-17,394), (7,961), (10,2091) |
+| Kiwipete | (-7,72), (-6,171), (42,507), (29,769), (27,3424), (27,6335) plus Java's final depth-6 line (18,14013) | (-7,72), (-6,174), (42,512), (29,774), (19,3521), (9,8520) |
+| En-passant endgame | (33,17), (36,72), (27,286), (35,754), (18,1466), (19,3322) | (33,17), (36,72), (25,230), (29,686), (19,1381), (19,2783) |
+| Middlegame | (26,74), (-19,331), (-13,546), (19,1091), (10,2890), (4,8262) | (26,74), (-19,331), (-9,546), (19,1064), (17,2598), (6,13989) |
+
+This mismatch is deliberately printed as `KNOWN SEARCH DIVERGENCE`, and the script does not mislabel the four positions as passing. Exact root-cause analysis and correction remain Stage 14 work. The synthetic network is test data, not Calvin's official NNUE, and cannot establish playing strength.
+
+The SEE differential remains independently runnable with `test-java-see.sh`; the broader parallel/evaluation diagnostics remain independently runnable with `test-java-parallel.sh`. The official `calvin1024_8b.nnue` remains absent from the archive. Android NDK r27c/API 24 compilation, AArch64 instruction verification, DroidFish installation/runtime, Galaxy A16 performance and playing-strength comparison have not been performed.

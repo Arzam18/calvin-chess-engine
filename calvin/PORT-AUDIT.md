@@ -1,8 +1,9 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 10 current)
+# Calvin 6.1.1 — Native Port Audit (Stage 13 current)
 
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
-**Native source layout:** flat `calvin/` directory; original Java project retained unchanged.
+**Native source layout:** flat `calvin/` directory; original Java project retained unchanged.  
+**Current milestone:** Stage 13; evaluation-dependent Java/C++ search parity remains unresolved.
 
 ## 1. Reference-source inventory
 
@@ -333,3 +334,18 @@ Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived ma
 - No Android build or device test was performed in Stage 12. The release archives do not contain the synthetic or zero-weight network fixtures or compiled binaries.
 
 **Stage 12 decision:** parallel result selection/node aggregation, forced-mate result depth and stop/restart mechanics pass the listed focused checks. The non-zero evaluation-dependent search differential still fails on all four diagnostic positions. Calvin remains incomplete and is not ready to move to Booot.
+
+
+## Stage 13 — search-history parity corrections and SEE differential
+
+- Corrected the Java fail-low previous-move update: the native code now updates only quiet history (not continuation history or killers) and indexes it with the previous mover's colour and piece type from the search stack.
+- Corrected continuation-history colour in the LMR full-depth re-search update to use the post-move side-to-move, matching the Java call made while the move is still applied.
+- Added explicit `stackMoveQuiet` state. Dynamic-policy history now uses the MovePicker's `ScoredMove.isQuiet()` classification rather than inferring quietness from capture/promotion flags. This preserves Java's distinction for TT moves and quiet checks emitted from the noisy stage.
+- Added `JavaSeeParityDriver.java`, a debug-only native `verify-see` command and `test-java-see.sh`. The oracle determines Java's exact SEE integer for every legal move by threshold search over a range wider than the engine's legal material-score domain, then compares it with native `see_ge`.
+- SEE differential passed for **25,744 legal moves across 967 standard positions**, with exact integer values and no mismatches. The 11 Chess960 positions are excluded from this SEE subset because SEE's comparison corpus is restricted to standard chess.
+- Re-ran evaluation-dependent search tests. The start-position depth-4 score/node result now matches Java exactly after the fail-low/history corrections, but search still diverges at later depths. Kiwipete, en-passant endgame and middlegame also retain differences. The harness reports these as `KNOWN SEARCH DIVERGENCE`, not passing parity.
+- The existing 978-position ordered move-generation differential (3,912 filter records / 54,405 moves), eight-position zero-network search mechanics differential (48 depth results / 171 root-move node counts), static/incremental synthetic evaluation checks, parallel result-aggregation checks, forced-mate test and four-thread stop/restart test all passed on rerun.
+- Added `test-java-see.sh` as a separate Java/C++ differential command; the longer parallel/evaluation diagnostics remain available with `test-java-parallel.sh`.
+- Stage 13 adds no changes to the original Java production or test source. No official NNUE is present; the all-zero and non-zero synthetic test networks are created in temporary directories and removed automatically.
+
+**Stage 13 decision:** the two search-history update paths and MovePicker quiet-state bookkeeping are now closer to Java, and SEE threshold behavior matches across the tested corpus. Evaluation-dependent search still differs on all four diagnostic positions, so full Searcher parity, official-network parity, strength equivalence and Android/device validation remain open.

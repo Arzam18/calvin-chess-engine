@@ -1,6 +1,6 @@
-# Calvin 6.1.1 — Native C++ Port (Stage 10)
+# Calvin 6.1.1 — Native C++ Port (Stage 13)
 
-The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project remains at its original paths and was not modified in Stage 10.
+The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project remains at its original paths and is unchanged through Stage 13.
 
 ## Stage 10 result: ordered Java move-generation differential
 
@@ -22,7 +22,7 @@ This is a direct differential against the Java runtime for the checked-in corpus
 
 ## Current completion status
 
-The Stage 10 ordered move-generation milestone and the Stage 11 focused single-thread search-mechanics differential are complete for their documented test corpora. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Exhaustive Java `Searcher` branch parity, multi-thread `ParallelSearcher`/Lazy SMP parity, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
+The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12 parallel-result/lifecycle diagnostics and Stage 13 SEE corpus are complete for their documented test scopes. However, evaluation-dependent Java/C++ single-thread search still diverges on all four non-zero diagnostic positions. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Exhaustive Java `Searcher` parity, complete multi-thread `ParallelSearcher`/Lazy SMP equivalence, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 
@@ -48,27 +48,28 @@ With the verified official network available, run:
 
 `test-native.sh` runs native perft/UCI/utility/MovePicker/magic-table checks and invokes the Java move-generation differential when JDK 17 is available. It does not contain hard-coded NNUE output claims. The native executable itself still needs its verified embedded or sidecar network in order to start normally.
 
-The move-generation differential alone can be run without a network:
+The move-generation and SEE differentials can be run without an official network; both create any required test fixture in a temporary directory:
 
 ```sh
 ./calvin/test-java-movegen.sh
+./calvin/test-java-see.sh
 ```
 
-It requires JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 compiler (`g++`).
+They require JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 compiler (`g++`). The parallel/evaluation diagnostics can be run separately with `./calvin/test-java-parallel.sh`.
 
 ## Native commands
 
 - UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus all 129 Java tunables.
 - UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `quit`.
 - Search: `depth`, `movetime`, `nodes`, `wtime`/`btime`, `winc`/`binc`, `infinite`, `ponder`, `searchmoves`, and `go perft <depth>`.
-- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verifyaccum`, `verify960`, `verify-movepicker`, `verify-movegen`.
+- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verifyaccum`, `verify960`, `verify-movepicker`, `verify-movegen`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
 - Offline data filter: `calvin data-debugger <input-file> <output-file>`.
 
 `scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like the Java implementation. The `pretty` command/option currently preserves the toggle interface; the full Java ANSI console presentation remains outstanding.
 
 ## Android build
 
-The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The Stage 10 Android build was **not** run in this environment; the verified official network is also required. Do not treat host builds or sanitizer checks as Android verification.
+The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The Stage 13 Android build was **not** run in this environment; the verified official network is also required. Do not treat host builds or sanitizer checks as Android verification.
 
 ## Search comparison
 
@@ -84,4 +85,13 @@ Run it independently with:
 ./calvin/test-java-search.sh
 ```
 
-`test-native.sh` now runs both Java move-generation and search differential scripts when a JDK and C++ compiler are available. The zero-weight fixture validates only the covered search mechanics and node accounting. It does not validate real NNUE scores, evaluation-dependent search branches, all search states, Lazy SMP with multiple threads, or playing strength. The official network is still required for meaningful evaluation and strength comparisons.
+`test-native.sh` runs the Java move-generation and zero-network search differential scripts when a JDK and C++ compiler are available. The separate `test-java-parallel.sh` checks the documented Lazy SMP result-reduction/lifecycle invariants and records non-zero evaluation-dependent search mismatches. The separate `test-java-see.sh` compares Java and C++ SEE integer values. The zero-weight fixture validates only the covered search mechanics and node accounting; the synthetic non-zero fixture validates only the tested static/incremental evaluation outputs. Neither validates complete search equivalence or playing strength. The official network is still required for meaningful evaluation and strength comparisons.
+
+
+## Stage 13 — Searcher history and SEE differential
+
+Stage 13 corrected three search bookkeeping details found by comparing native code with Java `Searcher.java`: fail-low previous-move updates now modify quiet history only with the previous mover's side/piece; the LMR continuation update uses the post-move side-to-move; and dynamic-policy eligibility uses the MovePicker's stored quiet classification (`ScoredMove.isQuiet`) rather than a capture/promotion inference.
+
+`test-java-see.sh` compares the Java and native static exchange evaluation integer values on **25,744 legal moves across 967 standard positions**, with zero differences. The test uses a temporary zero-weight network fixture only to initialize the engine and removes it automatically.
+
+**Search is still not at parity.** With the deterministic non-zero synthetic network, Java and C++ search results still differ on start position, Kiwipete, en-passant endgame and middlegame. The start-position depth-4 result now matches after the Stage 13 history corrections, but later iterations diverge. See `VERIFICATION.md` for the recorded per-depth values. These are explicit known failures, not passing tests. The Stage 13 changes do not establish official-NNUE evaluation parity, complete Lazy SMP equivalence, playing strength or Android/device readiness.
