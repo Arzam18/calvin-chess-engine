@@ -193,3 +193,15 @@ Stage 15 — null-move halfmove-clock parity — 15 December 2026
 - All 90 original Java production/test files, `pom.xml` and `LICENSE` remain byte-identical to Stage 14. No official NNUE, temporary test network or compiled binary is included. Android and device tests remain outstanding.
 
 Stage 15 is a targeted null-move parity correction, not full port completion. Calvin remains in progress; do not move to Booot yet.
+
+
+Stage 15 continuation — effective draw and residual node-count parity — 15 December 2026
+
+- Aligned native Board::drawn() with Java Score.isDoubleRepetition(): one prior same-side occurrence is an effective draw; native no longer requires two prior matches. The reversible half-move-window boundary is preserved.
+- Added native verifydraw and JavaRepetitionParityDriver.java. The fixture retains a rook, performs a reversible four-ply king cycle, verifies one prior occurrence is drawn, and verifies exact undo to a non-drawn initial position.
+- Added the repetition oracle to test-java-parallel.sh and verifydraw coverage to test-native.sh. Updated search diagnostics to compare final completed iteration records per depth and to report score and node-count mismatches independently of Java's additional aspiration retry info output.
+- Latest synthetic non-zero search: final reported scores match at every tested depth on all four diagnostic positions. Start and middlegame also match node counts; Kiwipete differs at depth 6 (Java 14,013 vs native 14,619) and en-passant differs at depth 6 (Java 3,322 vs native 3,550). These two node-count differences remain explicit known failures.
+- Java/native null-move and single-repetition tests, static/incremental synthetic NNUE checks, Lazy SMP reduction checks (Threads=2/4), forced-mate, stop/restart, six perft references, UCI/options, DataDebugger, accumulator, Chess960, MovePicker, magic tables, ordered movegen (978 positions / 54,405 moves), Zobrist keys (6 fixtures) and SEE (25,744 moves / 967 positions) passed. ASan/UBSan passed perft depth 3 plus null, draw, accumulator and Chess960 checks.
+- test-native.sh passed its native checks and Java movegen differential, then hit the 300-second execution limit in the final standalone test-java-search.sh subtest; that subtest is not claimed as freshly complete.
+- No original Java production/test source, pom.xml, LICENSE or official NNUE changed. No temporary network or compiled output is included. Android/AArch64/DroidFish/A16 and playing-strength validation remain outstanding.
+

@@ -58,6 +58,10 @@ if ! printf 'verifynull\nquit\n' | "$BIN" | grep -q 'null-move verification PASS
   echo "FAIL: Java-compatible null-move state/reset/undo" >&2; exit 1
 fi
 echo "PASS: Java-compatible null-move state/reset/undo"
+if ! printf 'verifydraw\nquit\n' | "$BIN" | grep -q 'repetition verification PASS'; then
+  echo "FAIL: Java-compatible single-repetition effective draw" >&2; exit 1
+fi
+echo "PASS: Java-compatible single-repetition effective draw"
 if ! printf 'verify960\nquit\n' | "$BIN" | grep -q 'Chess960 verification PASS'; then
   echo "FAIL: Chess960 castling/FEN/undo/accumulator checks" >&2; exit 1
 fi

@@ -38,7 +38,8 @@ javac --add-modules jdk.incubator.vector -cp "$TMP/classes" -d "$TMP/classes" \
   "$CALVIN/JavaParallelParityDriver.java" \
   "$CALVIN/JavaEvalParityDriver.java" \
   "$CALVIN/JavaEvalChildrenDriver.java" \
-  "$CALVIN/JavaNullMoveParityDriver.java"
+  "$CALVIN/JavaNullMoveParityDriver.java" \
+  "$CALVIN/JavaRepetitionParityDriver.java"
 g++ -std=c++17 -O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic -DCALVIN_SEARCH_DEBUG \
   "$CALVIN/calvin.cpp" -o "$TMP/native/calvin-stage12-test"
 
@@ -118,6 +119,17 @@ null_verify, _ = native_commands(['verifynull'])
 if not any('null-move verification PASS' in line for line in null_verify):
     raise AssertionError(f'C++ Java-compatible null-move check failed: {null_verify}')
 print('PASS: Java/C++ null-move semantics: clear en-passant, reset halfmove clock, exact undo')
+
+# Java deliberately treats a single prior same-side occurrence as an effective draw.
+java_draw = subprocess.run(java_base + ['com.kelseyde.calvin.search.JavaRepetitionParityDriver'],
+                           text=True, capture_output=True, check=True, timeout=60)
+draw_rows = dict(line.split(' ', 1) for line in java_draw.stdout.splitlines() if ' ' in line)
+if draw_rows != {'INITIAL_DRAW': 'false', 'AFTER_CYCLE_DRAW': 'true', 'AFTER_UNDO_DRAW': 'false', 'UNDO_RESTORED': 'true'}:
+    raise AssertionError(f'Java effective-draw oracle mismatch: {draw_rows}')
+draw_verify, _ = native_commands(['verifydraw'])
+if not any('repetition verification PASS' in line for line in draw_verify):
+    raise AssertionError(f'C++ Java-compatible single-repetition check failed: {draw_verify}')
+print('PASS: Java/C++ single-prior-occurrence effective-draw semantics and undo')
 
 # Exact static NNUE output parity on four materially different positions.
 eval_commands = []
@@ -215,15 +227,36 @@ for label, fen in search_fens.items():
     java_info = [(int(d), int(s), int(n)) for d,s,n in info_re.findall(j.stdout)]
     out, err = native_search(1, fen, 7)
     cpp_info = [(int(d), int(s), int(n)) for d,s,n in info_re.findall('\n'.join(out))]
-    if java_info != cpp_info:
+    # Java reports failed aspiration attempts as additional info lines at the
+    # same depth, while native reports the completed iteration only. Compare
+    # the final record for each depth, then score and node parity separately.
+    def final_by_depth(rows):
+        final = {}
+        for d, score, nodes in rows:
+            final[d] = (score, nodes)
+        return sorted(final.items())
+    java_final = final_by_depth(java_info)
+    cpp_final = final_by_depth(cpp_info)
+    java_map = dict(java_final)
+    cpp_map = dict(cpp_final)
+    depths = sorted(set(java_map) & set(cpp_map))
+    score_mismatches = [(d, java_map[d][0], cpp_map[d][0]) for d in depths if java_map[d][0] != cpp_map[d][0]]
+    node_mismatches = [(d, java_map[d][1], cpp_map[d][1]) for d in depths if java_map[d][1] != cpp_map[d][1]]
+    if score_mismatches or set(java_map) != set(cpp_map):
         known_divergences += 1
-        print(f'KNOWN SEARCH DIVERGENCE (not a pass): {label}')
-        print(f'  Java: {java_info}')
-        print(f'  C++:  {cpp_info}')
+        print(f'KNOWN SEARCH SCORE/DEPTH DIVERGENCE (not a pass): {label}')
+        print(f'  Java final-by-depth: {java_final}')
+        print(f'  C++ final-by-depth:  {cpp_final}')
+    elif node_mismatches:
+        known_divergences += 1
+        print(f'KNOWN SEARCH NODE-COUNT DIVERGENCE (scores match): {label}')
+        print(f'  Final-by-depth scores match; node mismatches: {node_mismatches}')
+        print(f'  Java records: {java_info}')
+        print(f'  C++ records:  {cpp_info}')
     else:
-        print(f'PASS: non-zero evaluation-dependent search iteration parity: {label}')
+        print(f'PASS: non-zero evaluation-dependent score/node parity: {label}')
 if known_divergences:
-    print(f'REMAINING: evaluation-dependent single-thread search differs on {known_divergences}/{len(search_fens)} diagnostic positions')
+    print(f'REMAINING: evaluation-dependent single-thread search is not yet exact on {known_divergences}/{len(search_fens)} diagnostic positions')
 else:
     print('PASS: all non-zero evaluation-dependent search diagnostic positions')
 

@@ -1,4 +1,4 @@
-# Calvin Native Port — Verification Record (Stage 10 current; prior stages retained)
+# Calvin Native Port — Verification Record (Stage 15 current; prior stages retained)
 
 **Date:** 14 December 2026  
 **Input:** `calvin-chess-engine-main (1).zip` (Calvin 6.2.0-SNAPSHOT)  
@@ -329,3 +329,28 @@ Native null moves now save the original board metadata in `Undo`, clear en-passa
 The official NNUE remains absent. The synthetic non-zero network is test-only and excluded from the release archives. No Android NDK build, AArch64 inspection, DroidFish/A16 runtime or playing-strength comparison was performed.
 
 **Stage 15 status:** null-move state and the associated qsearch leaf evaluation mismatch are corrected. Full evaluation-dependent `Searcher` parity and all other previously recorded port gaps remain open.
+
+
+## Stage 15 continuation — effective-draw and non-zero search retest — 15 December 2026
+
+### Draw-rule correction
+
+The first-prior-occurrence rule in Java `Score.isDoubleRepetition()` is an effective search draw (not strict threefold). Native `Board::drawn()` previously waited for a second prior match. It now returns true on the first prior matching same-side key within the reversible half-move window. This corrected an en-passant search leaf that Java returned as 0 while native previously continued to evaluate.
+
+- `JavaRepetitionParityDriver.java`: PASS. Initial position not drawn; after `e1f1 e8f8 f1e1 f8e8`, the returned position is drawn; after four undos it is not drawn. A rook remains on board to exclude insufficient-material as the reason.
+- Native `verifydraw`: PASS. It confirms exactly one prior same-side key match, draw detection and exact history/state restoration after undo.
+
+### Latest host verification
+
+- `bash calvin/test-java-parallel.sh`: PASS for Java/native null-move semantics and single-repetition effective-draw semantics; synthetic non-zero full-refresh evaluation on four positions (start=36, Kiwipete=34, en-passant=45, middlegame=36); incremental/full-refresh parity on 48 Kiwipete child positions; native accumulator refresh/update; Java and C++ Lazy SMP reduction invariants at Threads=2/4 on start and Kiwipete; forced-mate score/bestmove/nodes/depth; and native four-thread stop/restart.
+- Final completed-iteration synthetic search **scores** match at every reported depth for all four diagnostics. Exact node-count comparison: start and middlegame match; Kiwipete final depth-6 score +18 cp with Java 14,013 nodes vs native 14,619; en-passant final depth-6 score +19 cp with Java 3,322 nodes vs native 3,550. The test harness normalizes Java's extra failed aspiration-attempt info line to the final record for that depth; it still reports the two node-count differences as `KNOWN SEARCH NODE-COUNT DIVERGENCE`. Search path/node parity is not complete.
+- `bash calvin/test-java-hash.sh`: six fixtures / 24 64-bit key comparisons passed.
+- `bash calvin/test-java-movegen.sh`: 978 positions × four filters = 3,912 identical result records / 54,405 ordered moves passed.
+- `bash calvin/test-java-see.sh`: 25,744 legal move SEE values across 967 positions passed.
+- `bash calvin/test-native.sh` using a temporary synthetic NNUE sidecar passed six perft references (197,281; 97,862; 43,238; 9,467; 62,379; 89,890), UCI identity/version, 134 options, 129 SPSA tunables, go-perft, DataDebugger, accumulator, null-move, single-repetition draw, Chess960, five MovePicker fixtures, 107,648 magic-table blocker subsets and the Java ordered-move differential. It timed out at 300 seconds while the final `test-java-search.sh` subtest was running; that subtest is not claimed as freshly passed.
+- Fresh ASan/UBSan build: start-position perft depth 3 (8,902 nodes), `verifynull`, `verifydraw`, `verifyaccum` and `verify960` all passed without sanitizer diagnostics.
+- Byte comparison to the uploaded Stage 15 complete-source baseline: all 62 production Java files, 26 Java test files, `pom.xml` and `LICENSE` remain byte-identical (90 source/build/license entries unchanged). All original project files under `src/` are unchanged.
+
+### Remaining status
+
+This continuation corrects the effective repetition rule but does not complete exact search parity. Kiwipete and en-passant retain the final-depth node-count differences above. The official `calvin1024_8b.nnue` remains absent; synthetic evaluation results are mechanics tests only. Full search/Lazy SMP parity, 129-tunable perturbation parity, remaining scoredata/Pretty/SAN/PGN utilities, official NNUE evaluation, Android NDK r27c/API24/AArch64 verification, DroidFish runtime on the Galaxy A16 and playing-strength comparisons remain outstanding. No final full-port or strength-equivalence claim is made.

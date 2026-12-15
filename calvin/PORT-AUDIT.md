@@ -1,9 +1,9 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 14 current)
+# Calvin 6.1.1 — Native Port Audit (Stage 15 current)
 
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
 **Native source layout:** flat `calvin/` directory; original Java project retained unchanged.  
-**Current milestone:** Stage 14; Java-compatible Zobrist keys and qsearch TT move storage have been corrected, but evaluation-dependent Java/C++ search parity remains unresolved.
+**Current milestone:** Stage 15 continuation; Java-compatible Zobrist keys, null-move halfmove reset and single-prior-occurrence effective-draw semantics are corrected. Final synthetic search scores match across the four diagnostic positions, but exact node counts still differ on two positions.
 
 ## 1. Reference-source inventory
 
@@ -427,3 +427,18 @@ Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived ma
 - The official `calvin1024_8b.nnue` was not supplied. Synthetic networks are created only in temporary test directories; none is included in the Stage 15 packages. No official-network evaluation or playing-strength equivalence is claimed.
 
 **Stage 15 decision:** a confirmed Java/native null-move state mismatch is corrected and regression-tested. The evaluation-dependent search differential still fails on four positions, so Calvin remains incomplete and is not ready to move to Booot.
+
+
+## Stage 15 continuation — Java effective-draw semantics — 15 December 2026
+
+- A node-level trace isolated an effective-repetition mismatch: Java `Score.isDoubleRepetition()` returns draw on the first prior same-side occurrence, but native `Board::drawn()` required two prior matches. The native check now returns on the first matching prior key, bounded by the reversible half-move window, matching Java.
+- Added `verify_repetition_semantics()` / UCI `verifydraw` and `JavaRepetitionParityDriver.java`. The regression performs a four-ply reversible king cycle with a rook retained, verifies exactly one prior same-side occurrence, checks draw detection, then undoes all moves and checks that the original non-drawn state/history is restored.
+- The trace at the en-passant endgame isolated the behavioral effect: a Java qsearch child was returned as draw (0), while native continued to static evaluation. The updated non-zero synthetic search now matches the final reported score at each completed depth on all four diagnostic FENs.
+- Remaining exact-search differences are node accounting/path differences at the final tested depth: Kiwipete Java 14,013 vs native 14,619 nodes at final score +18 cp; en-passant endgame Java 3,322 vs native 3,550 at final score +19 cp. Start and middlegame match score and node records. The test harness normalizes repeated aspiration-depth info records to the final record for that depth, and reports node differences separately. This is not exact search parity.
+- `bash calvin/test-java-parallel.sh` passed null-move semantics, the new repetition fixture, four-position synthetic static evaluation, 48 incremental child evaluations, non-zero accumulator checks, Java/native Threads=2/4 Lazy SMP reduction invariants, forced-mate parity and four-thread stop/restart.
+- `bash calvin/test-java-hash.sh` passed six fixtures / 24 full, pawn and non-pawn key comparisons. `bash calvin/test-java-movegen.sh` passed 978 positions / 3,912 filter records / 54,405 ordered moves. `bash calvin/test-java-see.sh` passed 25,744 moves over 967 positions.
+- `bash calvin/test-native.sh` with a temporary synthetic network passed all six perft references, UCI identity/options, 129 SPSA parameters, go-perft, DataDebugger, accumulator/null/repetition/Chess960 diagnostics, five MovePicker fixtures, 107,648 magic blocker subsets and the Java move-generation differential. The script then exceeded the 300-second execution limit while running the separate zero-network `test-java-search.sh`; that final subtest is not claimed as freshly completed.
+- Fresh ASan/UBSan build passed start-position perft depth 3 (8,902 nodes), `verifynull`, `verifydraw`, `verifyaccum` and `verify960` with no sanitizer diagnostics.
+- Compared with the uploaded Stage 15 source archive, all 62 original Java production files, 26 Java test files, `pom.xml` and `LICENSE` remain byte-identical. No source under `src/` was changed. No official NNUE, temporary synthetic network or compiled binary is included in the packages.
+
+**Stage 15 continuation decision:** the Java effective-draw mismatch is corrected and directly tested. Kiwipete and en-passant exact node-count/search-path parity remain open; full Searcher/ParallelSearcher equivalence, remaining utilities, official NNUE, Android NDK/AArch64, DroidFish/A16 and playing-strength validation also remain outstanding. Calvin is not the final full port; Booot remains on hold.

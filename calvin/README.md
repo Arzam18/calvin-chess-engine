@@ -1,4 +1,4 @@
-# Calvin 6.1.1 — Native C++ Port (Stage 14)
+# Calvin 6.1.1 — Native C++ Port (Stage 15 continuation)
 
 The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project remains at its original paths and is unchanged through Stage 13.
 
@@ -22,7 +22,7 @@ This is a direct differential against the Java runtime for the checked-in corpus
 
 ## Current completion status
 
-The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12 parallel-result/lifecycle diagnostics, Stage 13 SEE corpus and Stage 14 Java Zobrist-key differential are complete for their documented test scopes. Stage 14 corrected Java-compatible Zobrist generation, king-inclusive non-pawn correction keys and qsearch TT best-move storage. However, evaluation-dependent Java/C++ single-thread search still diverges on all four non-zero diagnostic positions. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Exhaustive Java `Searcher` parity, complete multi-thread `ParallelSearcher`/Lazy SMP equivalence, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
+The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12 parallel-result/lifecycle diagnostics, Stage 13 SEE corpus, Stage 14 Java Zobrist-key differential and Stage 15 targeted search-state corrections are complete for their documented test scopes. Stage 15 corrected null-move halfmove reset and the Java effective-draw rule (one prior same-side position occurrence). The non-zero synthetic search now matches final iteration scores on all four diagnostic FENs, but Kiwipete and the en-passant endgame still have final-depth node-count differences. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Exhaustive Java `Searcher` parity, complete multi-thread `ParallelSearcher`/Lazy SMP equivalence, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 
@@ -62,7 +62,7 @@ They require JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 com
 - UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus all 129 Java tunables.
 - UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `quit`.
 - Search: `depth`, `movetime`, `nodes`, `wtime`/`btime`, `winc`/`binc`, `infinite`, `ponder`, `searchmoves`, and `go perft <depth>`.
-- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verifyaccum`, `verify960`, `verify-movepicker`, `verify-movegen`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
+- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
 - Offline data filter: `calvin data-debugger <input-file> <output-file>`.
 
 `scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like the Java implementation. The `pretty` command/option currently preserves the toggle interface; the full Java ANSI console presentation remains outstanding.
@@ -95,3 +95,11 @@ Stage 13 corrected three search bookkeeping details found by comparing native co
 `test-java-see.sh` compares the Java and native static exchange evaluation integer values on **25,744 legal moves across 967 standard positions**, with zero differences. The test uses a temporary zero-weight network fixture only to initialize the engine and removes it automatically.
 
 **Search is still not at parity.** With the deterministic non-zero synthetic network, Java and C++ search results still differ on start position, Kiwipete, en-passant endgame and middlegame. The start-position depth-4 result now matches after the Stage 13 history corrections, but later iterations diverge. See `VERIFICATION.md` for the recorded per-depth values. These are explicit known failures, not passing tests. The Stage 13 changes do not establish official-NNUE evaluation parity, complete Lazy SMP equivalence, playing strength or Android/device readiness.
+
+## Stage 15 continuation — effective repetition-draw parity
+
+A parent-node search trace exposed a rule mismatch after the previously corrected null-move state: Java `Score.isDoubleRepetition()` treats one prior same-side occurrence as an effective draw, whereas the native board was waiting for two prior matches. That made a repeated qsearch leaf return its static evaluation in C++ instead of Java's draw score. Native `Board::drawn()` now returns on the first prior same-side matching key, within the reversible half-move window.
+
+`verifydraw` and `JavaRepetitionParityDriver.java` exercise a reversible king cycle with a rook retained on the board, so the fixture cannot pass through insufficient-material detection. Both implementations report the returned position as drawn and restore a non-drawn state after undo.
+
+The non-zero synthetic search now matches the final reported score at each tested depth for all four diagnostic positions. Exact node counts still differ at the final depth on Kiwipete (Java 14,013 vs native 14,619) and the en-passant endgame (Java 3,322 vs native 3,550). Aspiration retry reporting differs: Java emits the failed depth-6 Kiwipete attempt separately; native emits the completed depth only. These remaining differences are explicitly not a full search-parity pass. See `VERIFICATION.md`.

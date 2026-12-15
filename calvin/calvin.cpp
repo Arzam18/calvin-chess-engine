@@ -429,8 +429,12 @@ public:
     bool drawn() const {
         if(halfmove>=100) return true;
         if(key_history.size()>1) {
-            int repetitions=0; int start=std::max(0,static_cast<int>(key_history.size())-1-halfmove);
-            for(int i=static_cast<int>(key_history.size())-3;i>=start;i-=2) if(key_history[i]==key && ++repetitions>=2) return true;
+            // Calvin's Java search uses an effective-draw rule: one prior
+            // occurrence of the current key is sufficient. Do not wait for
+            // a second prior occurrence (threefold repetition).
+            const int start=std::max(0,static_cast<int>(key_history.size())-1-halfmove);
+            for(int i=static_cast<int>(key_history.size())-3;i>=start;i-=2)
+                if(key_history[i]==key) return true;
         }
         int material=0, knights=0, bishops=0; int bishopColour=-1; bool sameBishopColour=true;
         for(int s=0;s<64;++s) if(sq[s]) { int t=type_of(sq[s]); if(t==PAWN||t==ROOK||t==QUEEN) return false; if(t==KNIGHT) ++knights; if(t==BISHOP){++bishops;int c=(file_of(s)+rank_of(s))&1;if(bishopColour<0)bishopColour=c;else if(c!=bishopColour)sameBishopColour=false;} if(t==KNIGHT||t==BISHOP) ++material; }
@@ -1306,6 +1310,52 @@ bool verify_null_move_semantics(std::string& reason) {
     return true;
 }
 
+bool verify_repetition_semantics(std::string& reason) {
+    // Java's Score.isDoubleRepetition() treats the first prior occurrence as
+    // an effective draw. Keep a rook on the board so insufficient material
+    // cannot make this fixture pass for an unrelated reason.
+    Board b;
+    if(!b.set_fen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")) {
+        reason="repetition fixture FEN parse failed";
+        return false;
+    }
+    if(b.drawn()) {
+        reason="repetition fixture unexpectedly drawn before the cycle";
+        return false;
+    }
+    const auto initialKey=b.key;
+    const auto initialBoard=b.sq;
+    const int initialHalfmove=b.halfmove;
+    const bool initialSide=b.white_to_move;
+    const std::array<std::string,4> sequence={"e1f1","e8f8","f1e1","f8e8"};
+    std::vector<Undo> undos;
+    for(const auto& text:sequence) {
+        const auto legal=generate_legal(b);
+        auto it=std::find_if(legal.begin(),legal.end(),[&](Move m){return move_to_uci(m)==text;});
+        if(it==legal.end()) {
+            reason="repetition fixture contains illegal move "+text;
+            return false;
+        }
+        undos.push_back(b.do_move(*it));
+    }
+    int priorMatches=0;
+    const int start=std::max(0,static_cast<int>(b.key_history.size())-1-b.halfmove);
+    for(int i=static_cast<int>(b.key_history.size())-3;i>=start;i-=2)
+        if(b.key_history[i]==b.key)++priorMatches;
+    if(priorMatches!=1 || !b.drawn()) {
+        reason="one prior same-side occurrence was not recognized as Java effective draw";
+        return false;
+    }
+    for(auto it=undos.rbegin();it!=undos.rend();++it)b.undo_move(*it);
+    if(b.drawn() || b.key_history.size()!=1 || b.key!=initialKey || b.sq!=initialBoard
+            || b.halfmove!=initialHalfmove || b.white_to_move!=initialSide) {
+        reason="repetition undo did not restore the original non-drawn position and history";
+        return false;
+    }
+    reason="one prior same-side position occurrence matches Java effective-draw semantics and undo restores history";
+    return true;
+}
+
 bool verify_chess960(std::string& reason) {
     const bool oldMode=UCI_CHESS960; UCI_CHESS960=true;
     struct Case { const char* fen; const char* move; int kingTo; int rookFrom; int rookTo; };
@@ -1859,7 +1909,9 @@ private:
     // At that point the board is already in the child position, so the mover's
     // colour and piece type must come from the search stack, not the live board.
     void update_quiet_history_only(Move m,int side,int pieceType,int depth,bool good){
-        if(!m||side<WHITE||side>BLACK||pieceType<PAWN||pieceType>QUEEN)return;
+        // Calvin's quiet-history table includes kings as well as pawn through queen.
+        // Fail-low updates must therefore accept the full Piece enum range.
+        if(!m||side<WHITE||side>BLACK||pieceType<PAWN||pieceType>KING)return;
         const int bonus=good?std::min(tunable_value("QuietHistBonusScale",207)*depth,tunable_value("QuietHistBonusMax",1202))
                             :-std::min(tunable_value("QuietHistMalusScale",200)*depth,tunable_value("QuietHistMalusMax",1255));
         auto& qh=quietHistory[side][pieceType][m.to()];
@@ -1984,6 +2036,11 @@ private:
 
     int search(int depth,int ply,int alpha,int beta,bool pvNode,bool cutNode=false){
         if(should_stop())return alpha;
+        // Calvin Java derives PV status from the current window at every node.
+        // A caller can request a full-window re-search when alpha is already
+        // beta-1; in that case the window is still null and the node is not PV.
+        // Do not trust a propagated flag that can disagree with the live window.
+        pvNode = (beta - alpha > 1);
         const bool inCheck=board.in_check();
         if(depth<=0&&!inCheck)return qsearch(alpha,beta,ply);
         if(depth<0)depth=0;
@@ -1993,7 +2050,6 @@ private:
         const bool rootNode=ply==0;
         if(ply<MAX_PLY){killers[ply+1]={0,0};stackFailHighCount[ply+2]=0;}
         alpha=std::max(alpha,-MATE+ply);beta=std::min(beta,MATE-ply);if(alpha>=beta)return alpha;
-        const int originalAlpha=alpha;
         stackPvDistance[ply]=pvNode?0:(ply>0?stackPvDistance[ply-1]+1:0);
         const int priorReduction=rootNode?0:stackReduction[ply-1];
         const bool parentPvNode=stackPvDistance[ply]==1;
@@ -2103,6 +2159,7 @@ private:
         }
         SearchMovePicker movePicker(*this, board, ply, ttMove, inCheck, false);
         int best=-INF,moveCount=0;Move bestMove{};int quietTried=0,captureTried=0;
+        Bound searchBound=BOUND_UPPER;
         std::vector<Move> quietsTried,capturesTried;
         PickedMove picked;
         while (movePicker.next(picked)) {
@@ -2229,6 +2286,10 @@ private:
             if(score>alpha){
                 bestMove=m;
                 alpha=score;
+                // Java tracks the TT bound from live alpha updates. A score can
+                // exceed the original window alpha without raising alpha after
+                // static-eval initialization; that remains an UPPER bound.
+                searchBound=alpha>=beta?BOUND_LOWER:BOUND_EXACT;
                 if(rootNode){iterationBest=m;iterationBestScore=score;}
                 if(alpha>=beta){
                     const int historyDepth=depth+(staticEval<=alpha?1:0)+(best>beta+tunable_value("BetaHistoryBonusMargin",53)?1:0);
@@ -2253,7 +2314,7 @@ private:
             }
         }
         if(moveCount==0)return singularSearch?alpha:(inCheck?-MATE+ply:0);
-        Bound bound=best<=originalAlpha?BOUND_UPPER:best>=beta?BOUND_LOWER:BOUND_EXACT;
+        Bound bound=searchBound;
         if(bound==BOUND_UPPER&&ply>0&&stackMoves[ply-1]&&!stackCaptures[ply-1]&&!stackMoves[ply-1].promotion())
             update_quiet_history_only(stackMoves[ply-1],1-(board.white_to_move?WHITE:BLACK),stackPieceTypes[ply-1],depth,true);
         const bool bestIsQuiet=!bestMove||(!bestMove.promotion()&&!bestMove.ep()&&!board.sq[bestMove.to()]);
@@ -3060,6 +3121,7 @@ class UCIEngine {
         else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<evaluate(board,a)<<std::endl;}
         else if(c=="verifyaccum"){finish_search();std::string reason;bool ok=verify_accumulator_updates(reason);std::cout<<"info string NNUE accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifynull"){finish_search();std::string reason;bool ok=verify_null_move_semantics(reason);std::cout<<"info string null-move verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifydraw"){finish_search();std::string reason;bool ok=verify_repetition_semantics(reason);std::cout<<"info string repetition verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify960"){finish_search();std::string reason;bool ok=verify_chess960(reason);std::cout<<"info string Chess960 verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movepicker"){finish_search();Board testBoard=board;Searcher verifier(testBoard,tt,stop,pondering);std::string reason;bool ok=verifier.verify_move_picker(reason);std::cout<<"info string MovePicker verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movegen"){finish_search();std::string reason;bool ok=verify_magic_slider_tables(reason);std::cout<<"info string MoveGenerator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
@@ -3086,7 +3148,7 @@ class UCIEngine {
         }
 #endif
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verifynull, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;
     }
 public:
