@@ -1,4 +1,4 @@
-Stage 5 changed/new files only (relative to the uploaded Calvin source archive):
+Stage 6 changed/new files only (relative to the uploaded Calvin source archive):
 
 MODIFIED-FILES.txt
 calvin/CHANGELOG.txt
