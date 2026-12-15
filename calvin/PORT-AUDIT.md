@@ -3,7 +3,7 @@
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
 **Native source layout:** flat `calvin/` directory; original Java project retained unchanged.  
-**Current milestone:** Stage 15 continuation; Java-compatible Zobrist keys, null-move halfmove reset and single-prior-occurrence effective-draw semantics are corrected. Final synthetic search scores match across the four diagnostic positions, but exact node counts still differ on two positions.
+**Current milestone:** Stage 15 continuation; Java-compatible Zobrist keys, null-move halfmove reset, single-prior-occurrence effective-draw semantics and LMR-adjusted PVS depth reuse are corrected. The final completed search records now match Java on all seven deterministic non-zero synthetic-network diagnostics, including per-root-move node counts. This is a bounded corpus result, not proof of universal search parity or official-network/strength equivalence.
 
 ## 1. Reference-source inventory
 
@@ -442,3 +442,52 @@ Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived ma
 - Compared with the uploaded Stage 15 source archive, all 62 original Java production files, 26 Java test files, `pom.xml` and `LICENSE` remain byte-identical. No source under `src/` was changed. No official NNUE, temporary synthetic network or compiled binary is included in the packages.
 
 **Stage 15 continuation decision:** the Java effective-draw mismatch is corrected and directly tested. Kiwipete and en-passant exact node-count/search-path parity remain open; full Searcher/ParallelSearcher equivalence, remaining utilities, official NNUE, Android NDK/AArch64, DroidFish/A16 and playing-strength validation also remain outstanding. Calvin is not the final full port; Booot remains on hold.
+
+
+## Stage 15 continuation — LMR-adjusted depth reuse and non-zero search parity — 15 December 2026
+
+### Root cause and correction
+
+- Extended the Java/C++ search trace to the first remaining Kiwipete depth mismatch. The two implementations entered the same position with the same Zobrist key, ply, alpha-beta window, TT information and static evaluation, but Java entered the full-window PVS search one ply shallower.
+- Compared the Java move loop with native `search()`. Java mutates `newDepth` after the LMR deeper/shallower adjustment, uses that adjusted depth for the reduced full-depth null-window re-search, and then reuses the same adjusted `newDepth` for the subsequent full-window PV search. Native C++ had used the adjusted value for the null-window re-search but incorrectly reverted to the original `childDepth` for the full-window PV search.
+- Added a per-move `adjustedChildDepth` and now propagate the LMR deeper/shallower adjustment into both re-searches, matching Java's mutable `newDepth` lifetime. This removed the observed off-by-one search call.
+- Also aligned a Java `SearchStackEntry` edge case: when its fixed 16-entry capture array is full, the Java `else if` falls through and records the remaining capture in the quiet-history array if that array has capacity. Native move-history bookkeeping now reproduces that exact branch behavior.
+- Added `test-java-nonzero-search.sh`. It builds the unchanged Java oracle and native executable, creates the same deterministic non-zero synthetic network as the existing parallel tests in a temporary directory, and compares final completed records at depths 1–6, each root move's node count and the selected best move on seven diagnostic FENs. Java's failed aspiration retry at Kiwipete depth 6 is normalized to the final completed record at that depth.
+
+### Latest non-zero search differential
+
+`bash calvin/test-java-nonzero-search.sh` passed all seven positions. Final completed-iteration score/node records and per-root-move node counts matched exactly:
+
+| Position | Depth 1–6 final records (score cp / nodes) | Root-move nodes | Best move |
+|---|---|---:|---|
+| Start | `-23/20, 29/60, -16/121, -17/394, 6/957, 1/3306` | 20 matched | `a2a3` |
+| Kiwipete | `-7/72, -6/171, 42/507, 29/769, 27/3424, 18/14013` | 48 matched | `e1g1` |
+| En-passant endgame | `33/17, 36/72, 27/286, 35/754, 18/1466, 19/3322` | 14 matched | `a5a6` |
+| Middlegame | `26/74, -19/331, -13/546, 19/1091, 10/2890, 4/8262` | 46 matched | `c3d5` |
+| Promotion and castling | `25/56, -37/586, -31/989, -17/2403, -5/5172, -6/19060` | 6 matched | `b4c5` |
+| In-check | `-33/69, 0/262, 0/350, 0/831, -22/1848, -28/3576` | 4 matched | `e8d8` |
+| Open-rook castling | `47/43, 42/180, 37/608, 21/1317, 19/2458, 38/5917` | 26 matched | `h1h8` |
+
+Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp / 6,335 nodes`) before its completed depth-6 record (`18 cp / 14,013 nodes`). The regression compares the final completed record per depth; the extra retry is not treated as a separate completed iteration.
+
+### Fresh regression results
+
+- `bash calvin/test-java-nonzero-search.sh`: PASS; seven positions × six final depth records, all per-depth scores/nodes, all 164 root-move node records and best moves matched.
+- `bash calvin/test-java-search.sh`: PASS; eight zero-network mechanics positions, 48 depth results and 171 root-move node totals matched. This verifies the existing zero-network scope only.
+- `bash calvin/test-java-hash.sh`: PASS; six Java runtime fixtures / 24 64-bit position, pawn and non-pawn hash values matched.
+- `bash calvin/test-java-movegen.sh`: PASS; 978 positions × four filters = 3,912 records / 54,405 emitted ordered moves matched.
+- `bash calvin/test-java-see.sh`: PASS; 25,744 legal moves across 967 positions matched exact SEE integer values.
+- `bash calvin/test-native.sh` with a temporary deterministic non-zero synthetic network: PASS; six perft references, Calvin 6.1.1 UCI identity/version, 134 options, 129 tunables, go-perft, DataDebugger, accumulator, null-move, repetition, Chess960, five MovePicker fixtures, 107,648 magic-table subsets, Java move-generation differential and zero-network search mechanics differential.
+- Fresh ASan/UBSan host build: PASS; start-position perft depth 3 (8,902 nodes), null-move, repetition, Chess960 and NNUE accumulator diagnostics, no sanitizer findings.
+- A full `test-java-parallel.sh` run after the change exceeded the 300-second execution limit and is not claimed as a complete pass. Its full parallel-worker/lifecycle suite therefore remains to be rerun independently after this search-depth correction.
+- The official `calvin1024_8b.nnue` is absent. The non-zero network above is a deterministic test fixture, not the official model; these search results do not establish official evaluation parity or playing strength.
+
+### Remaining gaps
+
+- Search differential coverage is exact only for the seven tested synthetic-network positions at six completed depths; broaden to many more positions, TT states, search windows, aspiration retries, LMR cases, singular extensions and tunable perturbations.
+- Re-run complete Java/C++ Lazy SMP shared-TT, scheduling, stop and result-selection differential against the post-fix binary.
+- Complete all 129 tunable perturbation checks, `scoredata` timeout/error/progress parity, complete Pretty output, and remaining SAN/PGN/standalone utility parity.
+- Obtain the unchanged official NNUE and verify real evaluation/incremental accumulators; perform Android NDK r27c/API 24 build, AArch64/NEON and any DotProd disassembly checks, DroidFish runtime and Galaxy A16 tests, then paired strength testing.
+- The original Java production and test sources, `pom.xml` and `LICENSE` remain unchanged; native files remain flat in `calvin/`. No temporary networks, trace-only instrumentation or compiled binaries are included in the source packages.
+
+**Stage 15 continuation decision:** the two previously observed Kiwipete and en-passant node-count discrepancies are corrected on the seven-position deterministic synthetic-network diagnostic corpus. All tested final depth records, root-move node counts and best moves match. This is bounded differential evidence, not universal search parity or full-port completion. Calvin remains in progress; Booot stays on hold.

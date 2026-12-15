@@ -2249,14 +2249,20 @@ private:
             stackReduction[ply]=reduction;
             update_accumulator(board,u,accum[ply],accum[ply+1]);
             const int childDepth=depth+extension-1;
+            // Java mutates newDepth after its LMR re-search adjustment and
+            // reuses that adjusted depth for the subsequent PV full-window
+            // search. Keep the same per-move mutable depth here; reverting to
+            // childDepth for the PV search made some nodes one ply too deep.
+            int adjustedChildDepth=childDepth;
             int score=0;
             if(doLmr){
                 score=-search(childDepth-reduction,ply+1,-alpha-1,-alpha,false,true);
                 stackReduction[ply]=0;
                 if(score>alpha&&reduction>0){
-                    const int deeper=(score>best+tunable_value("LmrDeeperBase",37)+tunable_value("LmrDeeperScale",5)*childDepth)?1:0;
-                    const int shallower=(score<best+childDepth)?1:0;
-                    score=-search(childDepth+deeper-shallower,ply+1,-alpha-1,-alpha,false,!cutNode);
+                    const int deeper=(score>best+tunable_value("LmrDeeperBase",37)+tunable_value("LmrDeeperScale",5)*adjustedChildDepth)?1:0;
+                    const int shallower=(score<best+adjustedChildDepth)?1:0;
+                    adjustedChildDepth+=deeper-shallower;
+                    score=-search(adjustedChildDepth,ply+1,-alpha-1,-alpha,false,!cutNode);
                     if(quiet&&(score<=alpha||score>=beta)){
                         const int cb=score>=beta?std::min(tunable_value("ContHistBonusScale",204)*depth,tunable_value("ContHistBonusMax",1229)):-std::min(tunable_value("ContHistMalusScale",205)*depth,tunable_value("ContHistMalusMax",1067));
                         for(int back:{1,2}){
@@ -2273,7 +2279,7 @@ private:
                 score=-search(childDepth,ply+1,-alpha-1,-alpha,false,!cutNode);
             }
             if(pvNode&&(moveCount==1||score>alpha))
-                score=-search(childDepth,ply+1,-beta,-alpha,true,false);
+                score=-search(adjustedChildDepth,ply+1,-beta,-alpha,true,false);
             board.undo_move(u);
             stackMoves[ply]=Move{};
             stackPieceTypes[ply]=-1;
@@ -2309,8 +2315,12 @@ private:
                 if(depth>tunable_value("AlphaReductionMinDepth",2)&&depth<tunable_value("AlphaReductionMaxDepth",12)&&!score_is_mate(score))--depth;
             }
             if(m!=bestMove){
+                // Match Java's SearchStackEntry arrays exactly: when the fixed
+                // capture array is full, its else-if falls through to the quiet
+                // array even for a capture move. This is quirky, but it affects
+                // subsequent history updates and therefore search ordering.
                 if(capture&&captureTried<16){capturesTried.push_back(m);++captureTried;}
-                else if(!capture&&quietTried<16){quietsTried.push_back(m);++quietTried;}
+                else if(quietTried<16){quietsTried.push_back(m);++quietTried;}
             }
         }
         if(moveCount==0)return singularSearch?alpha:(inCheck?-MATE+ply:0);

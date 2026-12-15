@@ -205,3 +205,17 @@ Stage 15 continuation — effective draw and residual node-count parity — 15 D
 - test-native.sh passed its native checks and Java movegen differential, then hit the 300-second execution limit in the final standalone test-java-search.sh subtest; that subtest is not claimed as freshly complete.
 - No original Java production/test source, pom.xml, LICENSE or official NNUE changed. No temporary network or compiled output is included. Android/AArch64/DroidFish/A16 and playing-strength validation remain outstanding.
 
+
+
+Stage 15 continuation — LMR-adjusted PVS depth and exact synthetic search differential — 15 December 2026
+
+- Traced the remaining Kiwipete one-ply discrepancy to the LMR-adjusted per-move depth lifetime. Java mutates `newDepth` after its deeper/shallower decision and reuses the adjusted value in the subsequent PV full-window call; native C++ had incorrectly reverted to the original `childDepth` for that final call.
+- Added mutable `adjustedChildDepth` and now use it for both the adjusted null-window re-search and the later PV full-window re-search, matching Java `Searcher.java`.
+- Aligned capture-history bookkeeping when Java's fixed 16-entry capture array is full: its `else if` falls through to the quiet-history array for overflow captures when space remains.
+- Added `test-java-nonzero-search.sh`, which builds a deterministic non-zero synthetic network only in a temporary directory and checks Java/C++ final completed per-depth scores/nodes, every root move's node count and best move on start, Kiwipete, en-passant endgame, middlegame, promotion/castling, in-check and open-rook-castling fixtures.
+- Fresh non-zero differential passed all seven fixtures at depths 1–6: start 20 root moves, Kiwipete 48, endgame 14, middlegame 46, promotion/castling 6, in-check 4 and open-rook-castling 26; all 164 root-move node counts, final per-depth scores/nodes and best moves matched. Java Kiwipete includes one failed aspiration retry at depth 6; the test compares the final completed depth record.
+- Fresh zero-network `test-java-search.sh` passed eight positions / 48 depth records; hash differential passed six fixtures / 24 keys; movegen passed 978 positions / 3,912 filters / 54,405 moves; SEE passed 25,744 moves / 967 positions.
+- `test-native.sh` with a temporary synthetic sidecar passed six perft references, UCI 6.1.1, 134 options, 129 tunables, DataDebugger, accumulator, null, repetition, Chess960, MovePicker, 107,648 magic-table subsets, Java movegen and zero-network search checks.
+- Fresh ASan/UBSan checks passed start-position perft depth 3, null-move, repetition, Chess960 and accumulator diagnostics with no sanitizer findings.
+- `test-java-parallel.sh` after the fix exceeded the 300-second execution limit; the full multithreaded/shared-TT suite is not claimed as freshly passed.
+- Official `calvin1024_8b.nnue` is absent. Synthetic network search parity does not establish official-network evaluation or playing strength. Android NDK/AArch64/DroidFish/A16 and remaining utilities/tunable differential remain open.

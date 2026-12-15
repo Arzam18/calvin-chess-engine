@@ -343,7 +343,7 @@ The first-prior-occurrence rule in Java `Score.isDoubleRepetition()` is an effec
 ### Latest host verification
 
 - `bash calvin/test-java-parallel.sh`: PASS for Java/native null-move semantics and single-repetition effective-draw semantics; synthetic non-zero full-refresh evaluation on four positions (start=36, Kiwipete=34, en-passant=45, middlegame=36); incremental/full-refresh parity on 48 Kiwipete child positions; native accumulator refresh/update; Java and C++ Lazy SMP reduction invariants at Threads=2/4 on start and Kiwipete; forced-mate score/bestmove/nodes/depth; and native four-thread stop/restart.
-- Final completed-iteration synthetic search **scores** match at every reported depth for all four diagnostics. Exact node-count comparison: start and middlegame match; Kiwipete final depth-6 score +18 cp with Java 14,013 nodes vs native 14,619; en-passant final depth-6 score +19 cp with Java 3,322 nodes vs native 3,550. The test harness normalizes Java's extra failed aspiration-attempt info line to the final record for that depth; it still reports the two node-count differences as `KNOWN SEARCH NODE-COUNT DIVERGENCE`. Search path/node parity is not complete.
+- Final completed-iteration synthetic search **scores** match at every reported depth for all seven diagnostics. Exact node-count comparison: start and middlegame match; Kiwipete final depth-6 score +18 cp with Java 14,013 nodes vs native 14,619; en-passant final depth-6 score +19 cp with Java 3,322 nodes vs native 3,550. The test harness normalizes Java's extra failed aspiration-attempt info line to the final record for that depth; it still reports the two node-count differences as `KNOWN SEARCH NODE-COUNT DIVERGENCE`. Search path/node parity is not complete.
 - `bash calvin/test-java-hash.sh`: six fixtures / 24 64-bit key comparisons passed.
 - `bash calvin/test-java-movegen.sh`: 978 positions × four filters = 3,912 identical result records / 54,405 ordered moves passed.
 - `bash calvin/test-java-see.sh`: 25,744 legal move SEE values across 967 positions passed.
@@ -354,3 +354,42 @@ The first-prior-occurrence rule in Java `Score.isDoubleRepetition()` is an effec
 ### Remaining status
 
 This continuation corrects the effective repetition rule but does not complete exact search parity. Kiwipete and en-passant retain the final-depth node-count differences above. The official `calvin1024_8b.nnue` remains absent; synthetic evaluation results are mechanics tests only. Full search/Lazy SMP parity, 129-tunable perturbation parity, remaining scoredata/Pretty/SAN/PGN utilities, official NNUE evaluation, Android NDK r27c/API24/AArch64 verification, DroidFish runtime on the Galaxy A16 and playing-strength comparisons remain outstanding. No final full-port or strength-equivalence claim is made.
+
+
+## Stage 15 continuation — LMR/PVS adjusted-depth correction — 15 December 2026
+
+> **Current Stage 15 status:** this section supersedes the earlier four-position node-count mismatch report above. The PVS adjusted-depth correction now yields exact final completed records on the seven-position synthetic non-zero search corpus listed below. The complete multithreaded `test-java-parallel.sh` suite has not yet completed after this correction.
+
+### Change under test
+
+Java mutates its per-move `newDepth` after calculating LMR deeper/shallower re-search adjustments and reuses that value in the later full-window PV search. Native C++ previously passed the adjusted depth only to the null-window re-search, then called the PV search with the original `childDepth`. The native implementation now keeps `adjustedChildDepth` mutable and passes it to both re-searches. The capture-array overflow branch was also made source-equivalent to Java's `else if` fallthrough.
+
+### Exact synthetic non-zero search differential
+
+`bash calvin/test-java-nonzero-search.sh` — **PASS**. The script generated a deterministic non-zero test network in a temporary directory (not the official Calvin network), compiled the unchanged Java source and native C++ engine, and compared final completed search records for depths 1–6, root-move node totals and best moves:
+
+| Position | Java/C++ final scores and nodes at depths 1–6 | Root-move nodes | Best move |
+|---|---|---:|---|
+| Start | `-23/20, 29/60, -16/121, -17/394, 6/957, 1/3306` — exact | 20/20 exact | `a2a3` |
+| Kiwipete | `-7/72, -6/171, 42/507, 29/769, 27/3424, 18/14013` — exact final records | 48/48 exact | `e1g1` |
+| En-passant endgame | `33/17, 36/72, 27/286, 35/754, 18/1466, 19/3322` — exact | 14/14 exact | `a5a6` |
+| Middlegame | `26/74, -19/331, -13/546, 19/1091, 10/2890, 4/8262` — exact | 46/46 exact | `c3d5` |
+| Promotion and castling | `25/56, -37/586, -31/989, -17/2403, -5/5172, -6/19060` — exact | 6/6 exact | `b4c5` |
+| In-check | `-33/69, 0/262, 0/350, 0/831, -22/1848, -28/3576` — exact | 4/4 exact | `e8d8` |
+| Open-rook castling | `47/43, 42/180, 37/608, 21/1317, 19/2458, 38/5917` — exact | 26/26 exact | `h1h8` |
+
+The Java Kiwipete oracle prints a failed aspiration retry at depth 6 (`27 cp / 6,335 nodes`) before the completed depth-6 result (`18 cp / 14,013 nodes`). The test intentionally compares the final completed record for each depth, as the native UCI output reports the completed iteration.
+
+### Other fresh checks
+
+- `bash calvin/test-java-search.sh`: PASS — eight zero-network positions, six completed depths each, 48 records and all root-move node counts exact.
+- `bash calvin/test-java-hash.sh`: PASS — six fixtures, 24 64-bit hash comparisons.
+- `bash calvin/test-java-movegen.sh`: PASS — 978 positions × four filters, 3,912 records and 54,405 ordered moves.
+- `bash calvin/test-java-see.sh`: PASS — 25,744 legal move SEE values / 967 positions.
+- `bash calvin/test-native.sh` with a temporary deterministic non-zero synthetic NNUE sidecar: PASS — six perft references; UCI 6.1.1 identity/version; 134 UCI options; 129 tunables; go-perft; DataDebugger; accumulator, null, draw and Chess960 checks; five MovePicker fixtures; 107,648 magic-table subsets; Java move-generation and zero-network search mechanics differential.
+- ASan/UBSan: PASS — start-position perft depth 3 (8,902 nodes), `verifynull`, `verifydraw`, `verify960` and `verifyaccum`; no sanitizer diagnostics.
+- `bash calvin/test-java-parallel.sh` was attempted after the PVS adjustment but exceeded the 300-second execution limit. Do not interpret this as a pass; complete Lazy SMP shared-TT/lifecycle verification remains outstanding.
+
+### Limits
+
+The seven-position synthetic non-zero search corpus now matches exact final per-depth scores, node totals, root-move node totals and best moves. That is strong evidence that the identified LMR/PVS depth bug and the prior two node-count differences are corrected, but it is not universal search parity. The official `calvin1024_8b.nnue` remains absent, so no official-network evaluation/incremental parity or playing-strength claim is made. Android NDK r27c/API 24, AArch64, DroidFish and Galaxy A16 tests remain unperformed.
