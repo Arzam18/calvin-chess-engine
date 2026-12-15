@@ -112,3 +112,16 @@ Stage 9 — Java magic attack tables and mask-driven legal move generation — 1
 - Six standard perft counts passed; `verify-movepicker` passed on five fixtures; 800 randomized legal positions across 20 games matched the Stage 8 reference generator's legal move sets; 42 FENs from Java pin/check/pseudo-legal test sources also matched.
 - The full ASan/UBSan mechanics suite passed with leak detection enabled. A temporary zero-weight network sidecar was used only to run mechanics checks and is not part of the source archive. Official NNUE parity, exact Java runtime move-order differential, Android NDK build, A16 DroidFish testing, search parity and playing-strength equivalence remain unverified.
 - Calvin remains under active porting; Stage 9 is not a full-port completion claim.
+
+
+Stage 10 — exact Java ordered move-generation differential — 15 December 2026
+
+- Removed the native post-generation stable sort and approximate ordering keys; generator traversal now follows Java's exact group and bit-iteration order, including kingside-before-queenside castling.
+- Corrected FEN en-passant parsing to mirror Java's file-only state and derive the internal target rank from side-to-move.
+- Added a 978-position Java reference corpus (800 deterministic randomized legal positions, 167 original test/perft FENs, 11 Chess960 fixtures), Java oracle, C++ adapter and `test-java-movegen.sh`.
+- Verified exact ordered output and move flags for all four filters: 3,912 records and 54,405 emitted moves, zero differences.
+- Added ASan/UBSan coverage for the full Java differential corpus.
+- Removed obsolete unused candidate filtering and move-order comparator helpers.
+- Kept `Calvin 6.1.1` UCI/version identity and all Java production/test sources unchanged.
+- Corrected `test-native.sh` to stop asserting unverified hard-coded NNUE output scores when the uploaded source does not contain the official network; it now runs the direct Java move-generation differential when JDK 17 is available.
+- Full search, utility, official NNUE, Android/device and playing-strength parity remain outstanding.

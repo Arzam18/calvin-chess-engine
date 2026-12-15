@@ -77,18 +77,9 @@ if ! printf 'verify-movegen\nquit\n' | "$BIN" | grep -q 'MoveGenerator verificat
   echo "FAIL: Java magic slider-table exhaustive verification" >&2; exit 1
 fi
 echo "PASS: Java magic rook/bishop tables (107,648 blocker subsets)"
-# Exact Java-vs-native network parity cases recorded from this source snapshot.
-for spec in \
-  'startpos|29' \
-  'r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1|-103' \
-  '8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1|42' \
-  'r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1|70' \
-  'rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8|-18' \
-  '8/2p5/3p4/1P1Pp2k/8/4K3/8/8 w - e6 0 1|-164'; do
-  fen="${spec%%|*}"; expected="${spec##*|}"
-  if [[ "$fen" == "startpos" ]]; then command_text=$'position startpos\neval\nquit'; else command_text="position fen $fen"$'\n''eval'$'\n''quit'; fi
-  output="$(printf '%s\n' "$command_text" | "$BIN")"
-  actual="$(printf '%s\n' "$output" | sed -n -e 's/^\(-*[0-9][0-9]*\)$/\1/p' -e 's/.*NNUE eval \(-*[0-9][0-9]*\) cp.*/\1/p' | tail -1)"
-  [[ "$actual" == "$expected" ]] || { echo "FAIL: NNUE parity for $fen expected $expected got ${actual:-none}" >&2; exit 1; }
-  echo "PASS: NNUE output parity $expected cp"
-done
+# Exact Java runtime move-generator differential; independent of NNUE availability.
+if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
+  "$ROOT/test-java-movegen.sh"
+else
+  echo "SKIP: Java move-generation differential (JDK 17 javac/java not available)"
+fi

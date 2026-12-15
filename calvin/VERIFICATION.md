@@ -1,4 +1,4 @@
-# Calvin Native Port — Verification Record (Stage 7 current; prior stages retained)
+# Calvin Native Port — Verification Record (Stage 10 current; prior stages retained)
 
 **Date:** 14 December 2026  
 **Input:** `calvin-chess-engine-main (1).zip` (Calvin 6.2.0-SNAPSHOT)  
@@ -146,3 +146,54 @@ The C++ implementation now imports Java's rook/bishop magic multipliers and shif
 A temporary all-zero network sidecar was used to execute the native host binary. It was not included in the source tree or archives and cannot establish NNUE output parity or playing strength. The official `calvin1024_8b.nnue` is still absent. Android NDK r27c/API24 compilation, AArch64 ELF/disassembly, DroidFish installation and Samsung Galaxy A16 runtime/performance were not tested.
 
 **Stage 9 decision:** the move-generation algorithm has advanced substantially and the listed host mechanics tests passed. The full Calvin port remains incomplete because search/parallel-search parity, residual utilities, official-network parity and Android/device validation remain open.
+
+
+## Stage 10 — Java ordered move-generation differential
+
+**Date:** 15 December 2026  
+**Baseline:** `Calvin-6.1.1-Stage9-Complete-Source.zip`  
+**UCI identity:** `Calvin 6.1.1`
+
+### Direct Java-vs-C++ move-list comparison
+
+| Corpus group | Positions | Filters per position |
+|---|---:|---:|
+| Deterministic Java-generated randomized legal positions | 800 | 4 |
+| Original Java pin/check/pseudo-legal tests and perft-suite FENs | 167 | 4 |
+| Original Java Chess960 castling fixtures | 11 | 4 |
+| **Total** | **978** | **4** |
+
+- Java runtime output records: 3,912.
+- C++ runtime output records: 3,912.
+- Exact record mismatches: **0**.
+- Individual emitted moves compared (including order and move flags): **54,405**.
+- Mismatched move encodings/order positions: **0**.
+- Filters: `ALL`, `NOISY`, `QUIET`, `CAPTURES_ONLY`.
+- Chess960 fixtures ran with the original Java `UCI.Options.chess960` and native `UCI_CHESS960` enabled.
+
+The executable test is `calvin/test-java-movegen.sh`. It compiles the unchanged Java production source into a temporary directory, compiles `JavaMovegenOracle.java`, compiles the C++ adapter against the actual `calvin.cpp`, and compares line-for-line output against `movegen-reference-corpus.txt`. No NNUE is required for this test.
+
+### Stage 10 implementation changes
+
+- Removed the post-generation stable sort and approximate ordering-key functions. The native generator now emits moves in Java's traversal sequence directly.
+- Matched Java's pass ordering for king moves, pawn move classes, promotions, en-passant, knights, slider groups and castling wings.
+- Matched Java's en-passant file-only state behavior when parsing FEN: the native internal target rank is derived from side-to-move, not copied from the FEN token.
+- Removed obsolete unused native filtering helpers; retained the direct-check predicate used by MovePicker diagnostics.
+- Preserved Java source files unchanged.
+
+### Other regression/build checks
+
+- GCC C++17 host executable compiled warning-clean with `-O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic`.
+- `test-native.sh` passed six perft references: 197,281; 97,862; 43,238; 9,467; 62,379; 89,890.
+- UCI identity remained `Calvin 6.1.1`; 134 UCI options and 129 SPSA entries passed.
+- `go perft 2` returned 400 nodes; DataDebugger smoke test passed.
+- `verifyaccum`, `verify960`, five `verify-movepicker` positions and the 107,648 magic blocker-subset check passed.
+- ASan/UBSan build of the Java differential C++ adapter passed the full 978-position corpus with no sanitizer report.
+
+### Qualification and remaining work
+
+A temporary zero-weight sidecar file of 12,589,120 bytes was used only in the private test directory so that the native UCI executable could start. It was removed after testing and is not part of either archive. The Stage 10 Java move-generation differential itself does not require a network. The official `calvin1024_8b.nnue` is still absent, so real NNUE output parity and evaluation quality remain unverified.
+
+The 978-position corpus is broad source-grounded coverage, not an exhaustive enumeration of all legal states. The native board remains mailbox-backed and rebuilds type/side bitboards at each generation call. This stage does not validate MovePicker score parity, search branches/node counts, Lazy SMP scheduling, training utility parity, SAN/PGN/Pretty completeness, Android NDK output, DroidFish runtime, Galaxy A16 performance or playing strength.
+
+**Stage 10 decision:** the Java and C++ move generators produce identical ordered moves and flags for every record in the checked-in corpus. The full Calvin port remains incomplete.

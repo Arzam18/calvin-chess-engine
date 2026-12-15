@@ -1,4 +1,4 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 9 current)
+# Calvin 6.1.1 — Native Port Audit (Stage 10 current)
 
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
@@ -91,8 +91,9 @@ Stage 7 changes the native search path rather than only changing its advertised 
 
 ### Search and move ordering
 
-- Stage 9 now translates Java's magic slider lookup, checker/evasion masks, pin masks and pin-ray filtering. The native board remains mailbox-backed and reconstructs bitboards once per generation call; exact Java runtime differential testing of all generator edge cases and emitted array order is still outstanding.
-- Verify exact generated move ordering and each picker stage against the Java runtime on a broad legal-position corpus. The Stage 9 implementation uses Java's source-derived generation groups and bit-order conventions, but the existing move-picker diagnostic verifies set/partition membership and duplicate handling, not exact Java per-stage array order or score-by-score parity.
+- Stage 9 translated Java's magic slider lookup, checker/evasion masks, pin masks and pin-ray filtering. Stage 10 removed the approximate post-generation sort, matched Java's native traversal order, and normalized parsed en-passant state to Java's file-only representation.
+- Stage 10's direct Java runtime oracle matched all generated moves, move flags and order for 978 positions across all four filters (3,912 records, 54,405 emitted moves), including 800 randomized legal positions, 167 original Java test/perft FENs and 11 Chess960 fixtures. This is strong corpus evidence, not exhaustive proof over every possible position.
+- Exact score-by-score `MovePicker` stage behavior and downstream search decisions remain to be differentially verified; matching generated arrays does not certify search parity.
 - Differentially audit every branch of Java `Searcher.java` against native `search()`/`qsearch()`, including null-move verification state, TT bounds/depth/PV use, singular extensions, LMR re-searches, history updates, fail-high/fail-low handling, node accounting and all search-stack entries.
 - Verify the 129 tunables' resulting behavior with paired parameter perturbations and matched searches. The options and formula references are present, but this is not proof that every branch computes identical results to Java.
 - Compare Lazy SMP worker lifecycle, stop propagation, root move/node aggregation and result selection against Java `ParallelSearcher`.
@@ -218,3 +219,35 @@ Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived ma
 - No Java runtime differential harness, Android NDK build, AArch64 disassembly, DroidFish runtime or Galaxy A16 performance test was run.
 
 **Stage 9 decision:** the Java-derived magic, checker/evasion and pin-ray generation core is implemented and the listed host tests pass. Calvin remains incomplete: search/Lazy SMP parity, remaining utilities, official NNUE parity, Android/device verification and playing-strength comparison remain open.
+
+
+## Stage 10 update — exact ordered move-generation differential
+
+**Date:** 15 December 2026  
+**Input:** Stage 9 complete-source archive.  
+**Engine identity:** `Calvin 6.1.1` unchanged.
+
+### Implementation
+
+- Removed the native post-generation `stable_sort` and its ordering-key/suborder helpers. The native move-generation loops now preserve the original Java `MoveGenerator` traversal sequence directly: king first; pawn single/double pushes; left/right captures; push/left/right promotions with Q/R/B/N order; left/right en-passant; knights; the Java ALL or filtered slider group sequence; and kingside before queenside castling.
+- Preserved the Java source's per-bitboard ascending-square iteration and its separate category passes. The exact ordering now comes from traversal, not a reconstructed comparator.
+- Changed FEN en-passant parsing to match Java's file-only state model. The parser still validates that the external en-passant token is syntactically a square, but sets its internal target rank according to side-to-move exactly as Java's move generator does. This intentionally matches the source behavior rather than treating the FEN rank as authoritative.
+- Removed obsolete post-generation filtering/sorting helper code that was no longer used by the mask-driven generator. The direct-check helper remains for MovePicker diagnostics.
+- Added a deterministic reference corpus, a Java runtime oracle, a C++ test adapter and `test-java-movegen.sh`. All added harness files are flat inside `calvin/`.
+
+### Java runtime differential
+
+- Original Java production sources compiled with JDK 17 and `jdk.incubator.vector`; no production Java source was edited.
+- The fixed corpus contains 978 positions: 800 randomized legal states, 167 FENs from original `PinCalculatorTest`, `CheckTest`, `PseudoLegalTest` and `perft_suite.epd`, plus 11 Chess960 fixtures from `Chess960Test`.
+- For each position, both runtimes emitted the complete ordered result for `ALL`, `NOISY`, `QUIET` and `CAPTURES_ONLY`, including UCI notation and the move flag.
+- **3,912/3,912 records matched exactly; all 54,405 emitted moves matched in order and flag.** No mismatch was observed.
+- The same differential script passed under AddressSanitizer and UndefinedBehaviorSanitizer.
+
+### Other checks and qualification
+
+- The native mechanics script passed all six perft references, UCI identity, 134 UCI options, 129 SPSA entries, go-perft root divide, DataDebugger smoke test, accumulator mechanics, Chess960 checks, five MovePicker fixtures and the 107,648-subset magic-table check.
+- The full Java differential script is independent of the NNUE and runs without an NNUE file. For native engine executable checks, a temporary zero-weight sidecar of the expected size was used only in the private test directory. It was deleted after testing and is not in the source tree or deliverables.
+- The official `calvin1024_8b.nnue` remains absent. No real NNUE score parity, search/strength parity, Android build, AArch64 instruction verification, DroidFish launch or A16 performance test is claimed.
+- The native board remains mailbox-backed, and side/type bitboards are rebuilt at each generation call. The corpus comparison establishes exact ordered outputs for its covered positions and filters, not exhaustive all-position proof or equivalent runtime cost.
+
+**Stage 10 decision:** exact Java ordered move-generation parity is demonstrated for the checked-in 978-position corpus. Calvin remains incomplete because search/parallel-search parity, residual utilities, official-network validation, Android/device validation and playing-strength comparison remain open.

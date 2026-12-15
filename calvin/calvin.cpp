@@ -241,7 +241,16 @@ public:
                 castle_rook_squares[idx]=rookSq; rights|=CASTLE_BITS[idx];
             }
         }
-        ep = NO_SQ; if (epsq != "-") { if (!parse_square(epsq,ep)) return false; }
+        ep = NO_SQ;
+        if (epsq != "-") {
+            int parsedEp = NO_SQ;
+            if (!parse_square(epsq, parsedEp)) return false;
+            // Calvin Java stores only the en-passant file. Its generator derives
+            // the destination rank from the side to move (rank 6 for White,
+            // rank 3 for Black), and FEN parsing intentionally ignores the
+            // input square's rank. Preserve that source behavior here.
+            ep = square(file_of(parsedEp), white_to_move ? 5 : 2);
+        }
         halfmove=std::max(0,hm); fullmove=std::max(1,fm);
         refresh_key(); key_history.clear(); key_history.push_back(key); return true;
     }
@@ -473,116 +482,6 @@ bool java_noisy_check_destination(const Board& b, Move m) {
         r += stepRank;
     }
     return true;
-}
-
-bool add_legal_filtered(Board& b, Move m, std::vector<Move>& out,
-                         MoveGenFilter filter, bool sideInCheck) {
-    const int us = b.white_to_move ? WHITE : BLACK;
-    const bool capture = m.ep() || b.sq[m.to()] != 0;
-    const bool promotion = m.promotion();
-
-    // Avoid making moves which cannot belong to this stage. Captures-only in
-    // Calvin includes promotions (including quiet promotions), just as the
-    // Java MoveFilter.CAPTURES_ONLY implementation does.
-    if (filter == MoveGenFilter::CAPTURES_ONLY && !capture && !promotion)
-        return false;
-    if (filter == MoveGenFilter::QUIET && (sideInCheck || capture || promotion))
-        return false;
-
-    if (m.castle() && !castle_path_legal(b, m, us))
-        return false;
-
-    const bool directCheck = (filter == MoveGenFilter::NOISY || filter == MoveGenFilter::QUIET)
-                             && !capture && !promotion && java_noisy_check_destination(b, m);
-    Undo undo = b.do_move(m);
-    const bool legal = !b.in_check(us);
-    b.undo_move(undo);
-    if (!legal)
-        return false;
-
-    bool belongs = true;
-    switch (filter) {
-        case MoveGenFilter::ALL:
-            break;
-        case MoveGenFilter::NOISY:
-            // In check, Java's check-evasion masks return all legal evasions.
-            // Otherwise Java's NOISY filter uses direct checking destinations.
-            belongs = sideInCheck || capture || promotion || directCheck;
-            break;
-        case MoveGenFilter::QUIET:
-            belongs = !capture && !promotion && !directCheck;
-            break;
-        case MoveGenFilter::CAPTURES_ONLY:
-            belongs = capture || promotion;
-            break;
-    }
-    if (belongs)
-        out.push_back(m);
-    return belongs;
-}
-
-int java_movegen_order(const Board& b, Move m, MoveGenFilter filter) {
-    const int pc = b.sq[m.from()];
-    const int type = type_of(pc);
-    if (m.castle())
-        return filter == MoveGenFilter::ALL ? 14 : 15; // Castling is generated last by Java.
-    const bool capture = m.ep() || b.sq[m.to()] != 0;
-    if (type == KING)
-        return 0; // Java generates king moves before every other piece.
-    if (type == PAWN) {
-        if (m.ep()) {
-            const int delta = m.to() - m.from();
-            const bool left = b.white_to_move ? delta == 7 : delta == -9;
-            return left ? 9 : 10; // left en-passant, then right en-passant.
-        }
-        if (m.promotion()) {
-            if (!capture) return 6;
-            const int delta = m.to() - m.from();
-            const bool left = b.white_to_move ? delta == 7 : delta == -9;
-            return left ? 7 : 8; // push, left-capture, right-capture promotions.
-        }
-        if (!capture)
-            return m.flag() == DOUBLE_PUSH ? 2 : 1; // singles before doubles.
-        const int delta = m.to() - m.from();
-        const bool left = b.white_to_move ? delta == 7 : delta == -9;
-        return left ? 3 : 4; // left captures before right captures.
-    }
-    if (type == KNIGHT)
-        return 11;
-    if (type == BISHOP)
-        return 12;
-    if (type == ROOK)
-        return 13;
-    if (type == QUEEN) {
-        if (filter == MoveGenFilter::ALL) {
-            const bool diagonal = std::abs(file_of(m.to()) - file_of(m.from())) ==
-                                  std::abs(rank_of(m.to()) - rank_of(m.from()));
-            return diagonal ? 12 : 13; // ALL: bishop+queen diagonals, then rook+queen orthogonals.
-        }
-        return 14; // Filtered Java path generates bishops, rooks, then queens.
-    }
-    return 15;
-}
-
-int java_movegen_suborder(const Board& b, Move m) {
-    const int type = type_of(b.sq[m.from()]);
-    if (type == PAWN) {
-        // Bitboard iteration in the Java generator is by destination square.
-        // Promotion order is Q, R, B, N.
-        int promo = 0;
-        if (m.promotion()) {
-            switch (m.promo_type()) {
-                case QUEEN: promo = 0; break;
-                case ROOK: promo = 1; break;
-                case BISHOP: promo = 2; break;
-                case KNIGHT: promo = 3; break;
-                default: promo = 4; break;
-            }
-        }
-        return m.to() * 4 + promo;
-    }
-    // Java iterates source bitboards and then destination attack bitboards.
-    return m.from() * 64 + m.to();
 }
 
 // Stage 9: Java-equivalent magic slider attacks and mask-driven move generation.
@@ -1032,7 +931,7 @@ std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
         }
     }
 
-    std::stable_sort(out.begin(),out.end(),[&](Move a,Move c){int ga=java_movegen_order(b,a,filter),gc=java_movegen_order(b,c,filter);if(ga!=gc)return ga<gc;int sa=java_movegen_suborder(b,a),sc=java_movegen_suborder(b,c);if(sa!=sc)return sa<sc;return a.v<c.v;});
+    // Preserve Java MoveGenerator traversal order directly; no post-generation sort.
     return out;
 }
 

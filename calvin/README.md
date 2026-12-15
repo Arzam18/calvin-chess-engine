@@ -1,27 +1,32 @@
-# Calvin 6.1.1 — Native C++ Port (Stage 9)
+# Calvin 6.1.1 — Native C++ Port (Stage 10)
 
-The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project is retained at its original paths and has not been modified.
+The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java project remains at its original paths and was not modified in Stage 10.
 
-## Current status
+## Stage 10 result: ordered Java move-generation differential
 
-Stage 9 translates the core of Calvin Java's optimized move-generation algorithm into the native C++ implementation:
+Stage 10 removes the post-generation stable sort and preserves Calvin Java's move-generation traversal order directly. The generator emits the same groups and destination/source bit iteration order as the original `MoveGenerator.java`: king moves; pawn single pushes; pawn double pushes; left/right captures; push, left-capture and right-capture promotions (Q/R/B/N); left/right en-passant; knights; the ALL or filtered slider groups; and kingside then queenside castling.
 
-- Imports Calvin Java's 64 rook and 64 bishop magic multipliers and their exact shifts.
-- Recreates Java's edge-excluding movement masks and blocker-subset attack tables; slider queries use occupancy-masked magic indexing instead of directional ray scans.
-- Computes side/type bitboards once per generation call, followed by Java-style checker masks, single-check capture/push evasion masks, pinned-piece masks and per-piece pin rays.
-- Generates king moves first with temporary king removal and opponent attack tests; double check returns only those legal king moves.
-- Uses Java-compatible pawn single/double pushes, captures, promotions, en-passant legality checks, knight/sliding attack masks, direct-check filter masks and castling restrictions.
-- Ordinary non-king moves are filtered by check-evasion and pin-ray masks rather than applying every candidate with make/unmake. En-passant still uses make/unmake king-safety validation because it can expose horizontal slider attacks; king moves and castling use attack/path checks.
-- Keeps the Stage 7 deferred PVS/quiescence move-picker stages, Java-style filter categories and Java-inspired stable generation ordering.
-- Adds `verify-movegen`, which checks all 107,648 rook/bishop blocker subsets against an independent directional ray-attack implementation.
+Stage 10 also ports the Java FEN en-passant representation used by the move generator. Java stores only the en-passant file and derives the target rank from side-to-move; the native FEN parser now normalizes the input square to the corresponding internal rank instead of retaining a contradictory FEN rank. This matches Java's actual source behavior, including its handling of FEN strings whose en-passant rank does not match the side to move.
 
-The source-derived attack/pin/evasion implementation passes the listed standard perft cases, 800 randomized legal-position move-set comparisons, and 42 original Java move-generation test FENs against the Stage 8 make/unmake generator. Those comparisons are not a Java runtime comparison. Exact array ordering, all malformed-position edge semantics, and complete Java MoveGenerator differential testing remain open. The board itself is still mailbox-backed; side/type bitboards are reconstructed from its 64 squares at each generation call.
+### Differential coverage
 
-**Calvin is still not a complete feature-for-feature, algorithm-for-algorithm, or strength-validated port.** Searcher/ParallelSearcher parity, all support utilities, official-network evaluation parity and Android/device testing remain outstanding. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
+The checked-in `movegen-reference-corpus.txt` contains **978 positions**:
+
+- 800 deterministic randomized legal positions generated from the original Java board and move generator.
+- 167 positions extracted from the original Java `PinCalculatorTest`, `CheckTest`, `PseudoLegalTest`, and `perft_suite.epd`.
+- 11 Chess960 fixtures from the original Java `Chess960Test`.
+
+`test-java-movegen.sh` compiles the unchanged production Java source and a small Java oracle, compiles a test-only C++ adapter against `calvin.cpp`, and compares every generated move, order and 16-bit move flag for all four filters (`ALL`, `NOISY`, `QUIET`, `CAPTURES_ONLY`). The recorded run compared **3,912 result records and 54,405 emitted moves with zero differences**. The test does not need or load an NNUE file.
+
+This is a direct differential against the Java runtime for the checked-in corpus, not a proof over every possible legal position. The native board remains mailbox-backed and rebuilds its side/type bitboards for each generation call. Matching generated moves does not establish matching search ordering scores, node counts, evaluation or playing strength.
+
+## Current completion status
+
+The Stage 10 move-generation milestone is complete. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Full branch-by-branch Java `Searcher` and `ParallelSearcher` parity, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 
-The uploaded source archive does not contain the official `calvin1024_8b.nnue`. The exact expected file is 12,589,120 bytes with SHA-256:
+The uploaded source archive does not contain the official `calvin1024_8b.nnue`. The required file is 12,589,120 bytes with SHA-256:
 
 `85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3`
 
@@ -35,13 +40,21 @@ cmake --build build-calvin -j2
 ctest --test-dir build-calvin --output-on-failure
 ```
 
-With the official network available, run:
+With the verified official network available, run:
 
 ```sh
 ./calvin/test-native.sh ./build-calvin/calvin
 ```
 
-The test script includes the recorded Java NNUE output parity expectations and therefore requires the original verified network. It must not be run against a synthetic fixture and interpreted as an NNUE test.
+`test-native.sh` runs native perft/UCI/utility/MovePicker/magic-table checks and invokes the Java move-generation differential when JDK 17 is available. It does not contain hard-coded NNUE output claims. The native executable itself still needs its verified embedded or sidecar network in order to start normally.
+
+The move-generation differential alone can be run without a network:
+
+```sh
+./calvin/test-java-movegen.sh
+```
+
+It requires JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 compiler (`g++`).
 
 ## Native commands
 
@@ -55,7 +68,7 @@ The test script includes the recorded Java NNUE output parity expectations and t
 
 ## Android build
 
-The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The Stage 9 Android build was **not** run in this environment; the official network is also required. Do not treat host builds or sanitizer checks as Android verification.
+The project retains its Android NDK build script/workflow for ARM64 Bionic, API 24 and NDK r27c (`27.2.12479018`), using ARMv8-A NEON. The Stage 10 Android build was **not** run in this environment; the verified official network is also required. Do not treat host builds or sanitizer checks as Android verification.
 
 ## Search comparison
 
