@@ -139,3 +139,17 @@ Stage 11 — Java Searcher mechanics differential — 15 December 2026
 - The zero-weight fixture verifies mechanics only; it does not establish real NNUE evaluation, all branch coverage, Lazy SMP parity or playing strength.
 - Re-ran host native/perft/MovePicker/magic-table/accumulator/Chess960 tests and the Stage 10 978-position movegen oracle; ASan/UBSan mechanics smoke tests passed.
 - Official NNUE, complete search branch parity, multi-thread Lazy SMP, scoredata/Pretty/SAN/PGN utility parity, Android NDK/DroidFish/A16 tests and playing-strength validation remain open.
+
+Stage 12 — Lazy SMP aggregation and evaluation-dependent parity diagnostics — 15 December 2026
+
+- Added Java-compatible Score.isDefined/Score.isMate sentinel and inclusive mate-bound semantics, including TT score normalization.
+- Corrected result depth when search terminates immediately after a completed mating iteration.
+- Added Java-compatible parallel result reduction: deepest worker wins, later worker wins equal-depth ties, and node counts are summed across workers.
+- Aligned main-worker normal completion/helper stop behavior, worker joins, TT age advancement and exception-safe worker fallback.
+- Added Java parallel/evaluation test drivers and `test-java-parallel.sh` for 2/4-thread aggregation invariants, forced-mate behavior, synthetic NNUE output/update parity and stop/restart.
+- Stage 12 parallel aggregation checks passed for start position and Kiwipete at Threads=2 and Threads=4. Native four-thread stop/restart and ASan/UBSan smoke tests passed.
+- Static evaluation matched with a deterministic non-zero synthetic network on four positions; incremental accumulator checks matched on 48 Kiwipete child positions.
+- **Known unresolved search mismatch:** single-thread evaluation-dependent Java/C++ search differs on all four non-zero diagnostic positions despite matching tested static and incremental evaluation. This is recorded as a failure, not a pass; root cause remains undetermined.
+- Full native regression suite passed, including six perft references, Java movegen differential (978 positions / four filters), zero-network search mechanics differential (eight positions / six iterations), MovePicker, magic tables, UCI/options, accumulator and Chess960 checks.
+- Original Java production/test code, `pom.xml` and license remain byte-identical to Stage 11. Test-only network fixtures and binaries are excluded from release archives.
+- Official NNUE, evaluation-dependent Searcher parity, complete Lazy SMP equivalence, 129-tunable perturbation parity, remaining scoredata/Pretty/SAN/PGN utilities, Android AArch64/DroidFish/A16 validation and playing-strength comparison remain open. Calvin is not yet a full port.

@@ -220,3 +220,21 @@ The synthetic zero-weight fixture results in zero-centipawn evaluation. This is 
 The Stage 11 host regression rerun also passed the six perft references, UCI identity/options/SPSA, go-perft, DataDebugger, accumulator checks, Chess960 checks, five MovePicker fixtures, exhaustive 107,648-subset magic-table verification and the Stage 10 Java move-generation differential (978 positions, 3,912 filter records, 54,405 moves). ASan/UBSan passed native MovePicker and perft smoke tests.
 
 Official `calvin1024_8b.nnue` was not present in the Stage 10 upload. The all-zero fixture was created only by the test script in a temporary directory; no network file is included in the release packages. Android NDK/device runtime verification was not performed.
+
+
+Stage 12 — Lazy SMP aggregation, lifecycle and non-zero evaluation diagnostics — 15 December 2026
+
+- Added exact Java-compatible `Score.isDefined()` / `Score.isMate()` semantics, including the undefined `Score.MIN` sentinel and inclusive mate threshold. Applied the same definition to TT mate-score normalization and native mate-dependent search guards.
+- Fixed result depth when iterative search exits immediately after a completed mating iteration; Java and C++ now report the same completed depth on the forced-mate fixture.
+- Added native parallel result selection matching Java's deepest-result / later-worker-on-tie rule and total-node aggregation. Java and C++ independently passed the invariant checks at Threads=2 and Threads=4 on start position and Kiwipete.
+- Native four-thread stop/restart test passed: `go infinite`, `stop`, bestmove, then a fresh search and second bestmove. The same search/stop/restart smoke sequence passed in an ASan/UBSan build without sanitizer diagnostics.
+- The forced-mate Java/C++ fixture matched score, best move, node count and completed depth.
+- Added a temporary deterministic non-zero synthetic NNUE. Full-refresh Java/C++ evaluation matched on four positions (start=36, Kiwipete=34, en-passant endgame=45, middlegame=36). Java incremental-vs-fresh and native update/full-refresh checks matched on 48 Kiwipete child positions; native `verifyaccum` passed.
+- **Known failure, not a pass:** evaluation-dependent single-thread search differs on all four non-zero diagnostic positions. Start position, Java versus C++ by depth 1–6: `(-23,20), (29,60), (-16,121), (-17,394), (6,957), (1,3306)` versus `(-23,20), (29,60), (-16,121), (-14,416), (25,962), (3,4937)`. Kiwipete, en-passant endgame and middlegame also show score/node differences by later iterations. The harness prints these as `KNOWN SEARCH DIVERGENCE`, and exits successfully only because this known mismatch is explicitly recorded rather than treated as a passing assertion.
+- `test-java-parallel.sh` passed the parallel selection/aggregation, forced-mate, synthetic evaluation and incremental accumulator checks; it also confirms the unresolved evaluation-dependent search mismatches and verifies native stop/restart.
+- `test-native.sh` passed all six perft totals; UCI 6.1.1 identity; 134 options; 129 SPSA parameters; go-perft; DataDebugger flush/filter; accumulator and Chess960 checks; five MovePicker fixtures; 107,648 magic blocker subsets; exact 978-position / four-filter Java movegen differential; and the eight-position zero-network Java search mechanics differential (48 depth records and 171 root-move node counts).
+- Final warning-clean GCC C++17 host build passed. ASan/UBSan four-thread search, stop and restart completed without reported memory or undefined-behavior errors.
+- Compared 62 production Java files, 26 test Java files, `pom.xml` and `LICENSE` against the Stage 11 archive: all 90 checked files are byte-identical. All Stage 12 harness additions remain flat inside `calvin/`.
+- Official `calvin1024_8b.nnue` is absent. The non-zero synthetic and zero-weight sidecars were created only in temporary test directories and are excluded from source archives. No official-network parity, full search equivalence, playing-strength result, Android NDK build, AArch64 disassembly, DroidFish runtime or Galaxy A16 test is claimed.
+
+**Stage 12 result:** parallel reduction/lifecycle mechanics and the listed host regressions passed. Evaluation-dependent search parity is still demonstrably incomplete; Stage 12 is not a full-port completion milestone.

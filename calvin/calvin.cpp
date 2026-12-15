@@ -56,6 +56,13 @@ constexpr int MAX_PLY = 256; // Matches Java Search.MAX_DEPTH.
 constexpr int INF = 32767; // Matches Java Score.MAX / -Score.MIN.
 constexpr int MATE = 32766; // Matches Java Score.MATE.
 constexpr int MATE_BOUND = MATE - MAX_PLY;
+// Exact equivalents of Java Score.isDefined() and Score.isMate(). Score.MIN
+// (-32767) is an undefined sentinel, not a mate score.
+constexpr bool score_is_defined(int score) { return score >= -MATE && score <= MATE; }
+constexpr bool score_is_mate(int score) { return score_is_defined(score) && (score >= 0 ? score : -score) >= MATE_BOUND; }
+static_assert(!score_is_defined(-INF) && !score_is_mate(-INF), "Java Score.MIN is an undefined sentinel");
+static_assert(score_is_mate(MATE_BOUND) && score_is_mate(-MATE_BOUND), "mate threshold must match Java");
+static_assert(!score_is_mate(MATE_BOUND - 1), "scores below the mate threshold are not mates");
 constexpr int HIDDEN = 1024;
 constexpr int INPUTS = 768;
 constexpr int BUCKETS = 8;
@@ -1340,8 +1347,8 @@ public:
         std::unique_lock<std::shared_mutex> lock(mutex);
         if(table.size()<BUCKET_SIZE)return;
         const size_t first=bucket_index(key);const uint32_t wanted=static_cast<uint32_t>(key);
-        // Match HashEntry.calculateMateScore() in Java.
-        if(score>=MATE_BOUND)score-=ply;else if(score<=-MATE_BOUND)score+=ply;
+        // Java adjusts a TT score only when Score.isMate() accepts it.
+        if(score_is_mate(score)) score += score > 0 ? -ply : ply;
         size_t replacement=first;int minDepth=std::numeric_limits<int>::max();bool replacedByAge=false;
         for(size_t i=first;i<first+BUCKET_SIZE;++i){
             TTEntry& e=table[i];
@@ -1365,7 +1372,7 @@ public:
         return static_cast<int>(filled);
     }
     size_t bytes()const{std::shared_lock<std::shared_mutex> lock(mutex);return table.size()*sizeof(TTEntry);}
-    static int score_from_tt(int s,int ply){return s>=MATE_BOUND?s+ply:s<=-MATE_BOUND?s-ply:s;}
+    static int score_from_tt(int s,int ply){return score_is_mate(s)?s+(s>0?ply:-ply):s;}
 };
 
 struct SearchLimits {
@@ -1456,7 +1463,7 @@ class Searcher {
                                   / static_cast<double>(nodes);
             scale *= (tunable_value("NodeTmBase",170)/100.0 - fraction) * (tunable_value("NodeTmScale",151)/100.0);
         }
-        if (depth >= tunable_value("ComplexityTmMinDepth",4) && std::abs(score) < MATE_BOUND) {
+        if (depth >= tunable_value("ComplexityTmMinDepth",4) && !score_is_mate(score)) {
             const double complexity = (tunable_value("ComplexityTmDiffBase",80)/100.0) * std::log(static_cast<double>(depth))
                                      * std::abs(rootEval - score);
             scale *= (tunable_value("ComplexityTmScaleBase",70)/100.0) + std::min(static_cast<double>(tunable_value("ComplexityTmScaleMax",200)), std::max(0.0, complexity)) / tunable_value("ComplexityTmScaleDivisor",400);
@@ -1868,7 +1875,7 @@ private:
                 continue;
             }
             if(!check&&!recapture&&!see_ge(board,m,tunable_value("QsSeeThreshold",-42)))continue;
-            if(check&&moveCount>1&&quiet&&std::abs(bestScore)<MATE_BOUND)break;
+            if(check&&moveCount>1&&quiet&&!score_is_mate(bestScore))break;
             Undo undo=board.do_move(m);
             ++nodes;
             stackMoves[ply]=m;
@@ -1888,7 +1895,7 @@ private:
             }
         }
         if(check&&moveCount==0)return -MATE+ply;
-        if(bestScore>=beta&&std::abs(bestScore)<MATE_BOUND&&std::abs(beta)<MATE_BOUND){
+        if(bestScore>=beta&&!score_is_mate(bestScore)&&!score_is_mate(beta)){
             bestScore=(bestScore+beta)/2;
             qBound=BOUND_LOWER;
         }
@@ -1960,7 +1967,7 @@ private:
             stackStaticEval[ply]=staticEval;
             stackRawStaticEval[ply]=rawStaticEval;
             stackComplexity[ply]=complexity;
-            stackHasStaticEval[ply]=!inCheck;
+            stackHasStaticEval[ply]=!inCheck&&score_is_defined(staticEval);
         }
 
         // Calvin dynamic policy: reward/punish the previous quiet move based on the
@@ -1993,11 +2000,11 @@ private:
         // verified null-move pruning.
         if(!singularSearch&&!pvNode&&!inCheck){
             const int rfpMargin=depth*tunable_value("RfpMargin",64)-(improving?tunable_value("RfpImprovingMargin",60):tunable_value("RfpNotImprovingMargin",-2))-(opponentWorsening?tunable_value("RfpWorseningMargin",13):tunable_value("RfpNotWorseningMargin",-1))+(parentPvNode?tunable_value("RfpParentPvMargin",16):tunable_value("RfpNotParentPvMargin",-4));
-            if(depth<=tunable_value("RfpDepth",9)&&std::abs(alpha)<MATE_BOUND&&staticEval-rfpMargin>=beta)
+            if(depth<=tunable_value("RfpDepth",9)&&!score_is_mate(alpha)&&staticEval-rfpMargin>=beta)
                 return beta+(staticEval-beta)/3;
             if(depth<=tunable_value("RazorDepth",4)&&staticEval+tunable_value("RazorMargin",473)*depth<alpha){int razor=qsearch(alpha,alpha+1,ply);if(razor<alpha)return razor;}
             if(ply>=nmpPly&&ply>0&&stackMoves[ply-1]
-                    &&depth>=tunable_value("NmpDepth",0)&&std::abs(beta)<MATE_BOUND
+                    &&depth>=tunable_value("NmpDepth",0)&&!score_is_mate(beta)
                     &&board.has_non_pawn_material(board.white_to_move?WHITE:BLACK)
                     &&staticEval>=beta&&(!ttHit||cutNode
                     ||TranspositionTable::score_from_tt(te.score(),ply)>=beta)){
@@ -2007,7 +2014,7 @@ private:
                 board.undo_move(nu);
                 ++nodes;
                 if(score>=beta){
-                    if(nmpPly>0||depth<=14)return std::abs(score)>=MATE_BOUND?beta:score;
+                    if(nmpPly>0||depth<=14)return score_is_mate(score)?beta:score;
                     nmpPly=(3*(depth-r)/4)+ply;
                     int verify=search(depth-r,ply,beta-1,beta,false,true);
                     nmpPly=0;
@@ -2031,7 +2038,7 @@ private:
             const int side = board.white_to_move ? WHITE : BLACK;
             const bool goodNoisy = picked.isGoodNoisy();
             const bool badNoisy = picked.isBadNoisy();
-            const bool isMateScore = std::abs(best) >= MATE_BOUND;
+            const bool isMateScore = score_is_mate(best);
             const int histScore = picked.historyScore;
             ++moveCount;
 
@@ -2073,7 +2080,7 @@ private:
             }
             const int badNoisyMargin=staticEval+tunable_value("BnpScale",113)*depth+tunable_value("BnpOffset",383)*moveCount/tunable_value("BnpDivisor",133);
             if(!inCheck&&depth<tunable_value("BnpDepth",6)&&badNoisy&&badNoisyMargin<=alpha){
-                if(std::abs(best)<MATE_BOUND&&best<=badNoisyMargin)best=badNoisyMargin;
+                if(!score_is_mate(best)&&best<=badNoisyMargin)best=badNoisyMargin;
                 break;
             }
             if(!pvNode&&!rootNode&&depth<=tunable_value("SeeMaxDepth",10)&&moveCount>1&&!goodNoisy&&!isMateScore){
@@ -2155,7 +2162,7 @@ private:
                 }
                 // Alpha raise reduction: after an alpha-improving move, slightly
                 // lower the remaining move-loop depth in Calvin's configured band.
-                if(depth>tunable_value("AlphaReductionMinDepth",2)&&depth<tunable_value("AlphaReductionMaxDepth",12)&&std::abs(score)<MATE_BOUND)--depth;
+                if(depth>tunable_value("AlphaReductionMinDepth",2)&&depth<tunable_value("AlphaReductionMaxDepth",12)&&!score_is_mate(score))--depth;
             }
             if(m!=bestMove){
                 if(capture&&captureTried<16){capturesTried.push_back(m);++captureTried;}
@@ -2167,7 +2174,7 @@ private:
         if(bound==BOUND_UPPER&&ply>0&&stackMoves[ply-1]&&!stackCaptures[ply-1]&&!stackMoves[ply-1].promotion())
             update_quiet(stackMoves[ply-1],ply-1,depth,true);
         const bool bestIsQuiet=!bestMove||(!bestMove.promotion()&&!bestMove.ep()&&!board.sq[bestMove.to()]);
-        if(!singularSearch&&!inCheck&&std::abs(best)<MATE_BOUND&&bestIsQuiet
+        if(!singularSearch&&!inCheck&&score_is_defined(best)&&bestIsQuiet
                 &&!(bound==BOUND_LOWER&&uncorrectedEval>=best)
                 &&!(bound==BOUND_UPPER&&uncorrectedEval<=best))
             update_correction_history(ply,depth,best,staticEval);
@@ -2305,7 +2312,12 @@ public:
                 }
             }
             if (stop.load() || !completed) break;
-            if (std::abs(score) >= MATE_BOUND) break;
+            if (score_is_mate(score)) {
+                // Java exits on mate before incrementing ThreadData.depth.
+                // Report the completed mating iteration, not the next depth.
+                resultDepth=depth;
+                break;
+            }
             resultDepth=depth+1;
         }
 
@@ -2430,7 +2442,7 @@ public:
     }
 
     static std::mutex& output_mutex(){static std::mutex m;return m;}
-    void print_info(const SearchInfo& i){if(!UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))return;std::lock_guard<std::mutex> lock(output_mutex());std::cout<<"info depth "<<i.depth<<" seldepth "<<i.seldepth<<" score ";if(std::abs(i.score)>=MATE_BOUND){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}else std::cout<<"cp "<<i.score;std::cout<<" nodes "<<i.nodes<<" nps "<<(i.time>0?i.nodes*1000/i.time:0)<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";for(Move m:i.pv)std::cout<<' '<<move_to_uci(m);std::cout<<std::endl;}
+    void print_info(const SearchInfo& i){if(!UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))return;std::lock_guard<std::mutex> lock(output_mutex());std::cout<<"info depth "<<i.depth<<" seldepth "<<i.seldepth<<" score ";if(score_is_mate(i.score)){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}else std::cout<<"cp "<<i.score;std::cout<<" nodes "<<i.nodes<<" nps "<<(i.time>0?i.nodes*1000/i.time:0)<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";for(Move m:i.pv)std::cout<<' '<<move_to_uci(m);std::cout<<std::endl;}
 };
 
 std::mutex& output_mutex() { static std::mutex m; return m; }
@@ -2637,6 +2649,28 @@ static const std::array<const char*,50> CALVIN_BENCH_FENS = {{
     "2r2b2/5p2/5k2/p1r1pP2/P2pB3/1P3P2/K1P3R1/7R w - - 23 93"
 }};
 
+static NativeSearchResult select_parallel_result(const std::vector<NativeSearchResult>& results,
+                                                  size_t* selectedIndex = nullptr) {
+    // ParallelSearcher.selectResult() folds from an empty depth-0 result and
+    // chooses the later result on equal depth. Preserve that exact tie rule.
+    NativeSearchResult selected{};
+    uint64_t totalNodes = 0;
+    size_t chosen = 0;
+    bool haveResult = false;
+    for (size_t i = 0; i < results.size(); ++i) {
+        const auto& result = results[i];
+        totalNodes += result.nodes;
+        if (!haveResult || result.depth >= selected.depth) {
+            selected = result;
+            chosen = i;
+            haveResult = true;
+        }
+    }
+    selected.nodes = totalNodes;
+    if (selectedIndex) *selectedIndex = chosen;
+    return selected;
+}
+
 class UCIEngine {
     Board board;
     TranspositionTable tt;
@@ -2663,16 +2697,39 @@ class UCIEngine {
     void run_parallel(const SearchLimits& limits){
         const auto searchStart=std::chrono::steady_clock::now();
         std::vector<NativeSearchResult> results(searchers.size());
+        std::vector<std::string> workerErrors(searchers.size());
         std::vector<std::thread> workers; workers.reserve(searchers.size());
         std::atomic<bool> startGate{false};
         for(size_t i=0;i<searchers.size();++i){
             *threadBoards[i]=board;
             workers.emplace_back([&,i]{
                 while(!startGate.load(std::memory_order_acquire)) std::this_thread::yield();
-                results[i]=searchers[i]->run(limits,i==0,searchStart);
-                // Calvin's ParallelSearcher aborts all helper searchers when
-                // its main-thread iterative search returns.
-                if(i==0) stop.store(true,std::memory_order_release);
+                try {
+                    results[i]=searchers[i]->run(limits,i==0,searchStart);
+                    // Calvin's ParallelSearcher aborts all helper searchers when
+                    // its main-thread iterative search returns normally.
+                    if(i==0) stop.store(true,std::memory_order_release);
+                } catch (const std::exception& e) {
+                    // Java's initThread catches worker exceptions and substitutes
+                    // a legal fallback result instead of terminating the process.
+                    workerErrors[i]=e.what();
+                    try {
+                        Board fallbackBoard=board;
+                        const auto legal=generate_legal(fallbackBoard);
+                        if(!legal.empty()) results[i].best=legal.front();
+                    } catch (...) {
+                        results[i].best=Move{};
+                    }
+                } catch (...) {
+                    workerErrors[i]="unknown native worker exception";
+                    try {
+                        Board fallbackBoard=board;
+                        const auto legal=generate_legal(fallbackBoard);
+                        if(!legal.empty()) results[i].best=legal.front();
+                    } catch (...) {
+                        results[i].best=Move{};
+                    }
+                }
             });
         }
         startGate.store(true,std::memory_order_release);
@@ -2680,10 +2737,23 @@ class UCIEngine {
 #ifdef CALVIN_SEARCH_DEBUG
         searchers[0]->debug_print_root_nodes();
 #endif
-        NativeSearchResult selected{};
-        uint64_t totalNodes=0;
-        for(const auto& r:results){totalNodes+=r.nodes;if(r.depth>=selected.depth)selected=r;}
-        selected.nodes=totalNodes;
+        size_t selectedThread=0;
+        NativeSearchResult selected=select_parallel_result(results,&selectedThread);
+        for(size_t i=0;i<workerErrors.size();++i) {
+            if(!workerErrors[i].empty() && UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))
+                std::cout<<"info error "<<workerErrors[i]<<std::endl;
+        }
+#ifdef CALVIN_SEARCH_DEBUG
+        for(size_t i=0;i<results.size();++i) {
+            const auto& r=results[i];
+            std::cerr<<"PARALLEL_THREAD "<<i<<" depth="<<r.depth<<" score="<<r.score
+                     <<" move="<<(r.best?move_to_uci(r.best):"0000")<<" nodes="<<r.nodes
+                     <<" seldepth="<<r.seldepth<<"\n";
+        }
+        std::cerr<<"PARALLEL_RESULT selected="<<selectedThread<<" depth="<<selected.depth
+                 <<" score="<<selected.score<<" move="<<(selected.best?move_to_uci(selected.best):"0000")
+                 <<" nodes="<<selected.nodes<<" seldepth="<<selected.seldepth<<"\n";
+#endif
         tt.new_search();
         std::lock_guard<std::mutex> lock(output_mutex());
         std::cout<<"bestmove "<<move_to_uci(selected.best);
@@ -2792,7 +2862,7 @@ class UCIEngine {
         // Match Java's Board.pieceAt(bestMove.to()) capture filter.
         if(worker.board.sq[searched.best.to()]!=0)return {};
         int score=searched.score;
-        if(std::abs(score)>=MATE_BOUND||std::abs(score)>=10000)return {};
+        if(score_is_mate(score)||std::abs(score)>=10000)return {};
         const bool badResult=(score>=1000&&lower_ascii(result)=="0.0")
             ||(score<=-1000&&lower_ascii(result)=="1.0");
         if(badResult)return {};

@@ -295,3 +295,41 @@ Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived ma
 - `scoredata` timeout/error/progress parity, full Pretty output, remaining SAN/PGN utilities, official NNUE evaluation and incremental parity, Android NDK build/AArch64 disassembly, DroidFish runtime and Galaxy A16 testing remain open.
 
 **Stage 11 decision:** selected single-thread Java/C++ search mechanics now match across the checked-in eight-position, six-iteration oracle, including the tested root move node counts and best moves. This is a meaningful search-parity milestone, not proof of complete `Searcher` equivalence, Lazy SMP parity, NNUE parity or a final full port. Calvin remains incomplete.
+
+
+## Stage 12 update — Lazy SMP aggregation, lifecycle and non-zero evaluation diagnostics
+
+**Date:** 15 December 2026  
+**Input:** Stage 11 complete-source archive.  
+**Engine identity:** `Calvin 6.1.1` unchanged.
+
+### Implementation
+
+- Added explicit equivalents of Java `Score.isDefined()` and `Score.isMate()`. The native code now treats Java's `Score.MIN` sentinel as undefined rather than as a mate score, uses the inclusive mate threshold consistently, and applies the same mate-score normalization rule when storing/probing transposition-table scores.
+- Corrected the iterative-search completed-depth result when a mate score terminates the search: the result now reports the completed mating iteration, matching Java's return timing rather than the next depth.
+- Added `select_parallel_result()` to mirror `ParallelSearcher.selectResult()`: choose the deepest completed worker result, choose the later worker when depths tie, and aggregate node counts from every worker.
+- Aligned the native worker lifecycle with Java's normal main-worker completion behavior: a normal return from worker 0 requests helper termination; all workers are joined before the selected result is published and TT age advances. Added per-worker exception capture and a legal fallback result rather than allowing a native worker exception to terminate the process.
+- Added `JavaParallelParityDriver.java`, `JavaEvalParityDriver.java`, `JavaEvalChildrenDriver.java` and `test-java-parallel.sh`. The new harness is in the flat `calvin/` directory and creates its synthetic test network only in a temporary directory.
+
+### Parallel-search checks
+
+- The Java and native result-reduction rules were tested independently at Threads=2 and Threads=4, on start position and Kiwipete. Each runtime selected the deepest worker, selected the later worker on equal depth, and reported the sum of all worker node counts in all four configurations.
+- A forced-mate fixture matched between Java and C++ for score, best move, node count and completed depth.
+- A native four-thread `go infinite` → `stop` → new search sequence returned a best move for both searches. The same multi-thread search/stop/restart smoke test passed with AddressSanitizer and UndefinedBehaviorSanitizer enabled.
+- Worker search depths, scores and per-worker node counts are inherently schedule-sensitive with shared transposition-table state. The harness deliberately validates each runtime's aggregation invariant, not deterministic equality of worker results between Java and C++.
+
+### Evaluation-dependent diagnostic — known failure
+
+- Added a deterministic non-zero synthetic network. Java and C++ full-refresh evaluations matched on four test positions (start, Kiwipete, en-passant endgame and middlegame); native incremental updates also matched fresh evaluation across 48 Kiwipete child positions. Native `verifyaccum` passed with this fixture.
+- Despite those evaluation checks, **single-thread Java/C++ search still diverges on all four diagnostic positions**. On the start position, the first three iterations match, but later scores and node counts diverge (for example depth 4 Java `-17`/394 nodes versus C++ `-14`/416 nodes). Kiwipete, en-passant endgame and middlegame also diverge by depth 3 or later. The exact output tuples are recorded in `test-java-parallel.sh` and the Stage 12 verification log.
+- This failure remains unresolved. The non-zero test proves that zero-network Stage 11 parity was masking evaluation-dependent branch differences; it does **not** identify a single root cause. Do not describe the Searcher as fully equivalent.
+
+### Remaining gaps and limits
+
+- Evaluation-dependent `Searcher` parity remains open; the non-zero-network diagnostic is a reproducible mismatch, not a pass.
+- The parallel harness tests selection/aggregation invariants and stop/restart behavior but does not establish identical Java/C++ worker scheduling, per-worker results, shared-TT interleavings or full Lazy SMP search equivalence.
+- A deterministic synthetic network is not the official `calvin1024_8b.nnue`. Although the tested full-refresh and incremental outputs match, official-network format/loading/output parity and playing strength are not validated.
+- The 129 tunables have not all been checked with paired perturbations. `scoredata` timeout/error/progress parity, full Pretty output, remaining SAN/PGN utilities, Android NDK build/AArch64 disassembly, DroidFish runtime, Galaxy A16 performance and tournament testing remain open.
+- No Android build or device test was performed in Stage 12. The release archives do not contain the synthetic or zero-weight network fixtures or compiled binaries.
+
+**Stage 12 decision:** parallel result selection/node aggregation, forced-mate result depth and stop/restart mechanics pass the listed focused checks. The non-zero evaluation-dependent search differential still fails on all four diagnostic positions. Calvin remains incomplete and is not ready to move to Booot.
