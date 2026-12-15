@@ -1,11 +1,9 @@
-Calvin 6.1.1 — Stage 7 changed/new files only (relative to uploaded calvin-chess-engine-main.zip):
-
-MODIFIED-FILES.txt
+Stage 13 — modified/new paths only relative to the Stage 12 complete-source archive
 calvin/CHANGELOG.txt
+calvin/JavaSeeParityDriver.java
 calvin/PORT-AUDIT.md
 calvin/README.md
 calvin/VERIFICATION.md
 calvin/calvin.cpp
-calvin/test-native.sh
-
-All original Java production and test files are preserved byte-for-byte unchanged. The official NNUE is absent from the input and is not included. The temporary zero-weight verification fixture was deleted and is not included.
+calvin/test-java-see.sh
+MODIFIED-FILES.txt
