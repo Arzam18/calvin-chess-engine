@@ -197,3 +197,26 @@ A temporary zero-weight sidecar file of 12,589,120 bytes was used only in the pr
 The 978-position corpus is broad source-grounded coverage, not an exhaustive enumeration of all legal states. The native board remains mailbox-backed and rebuilds type/side bitboards at each generation call. This stage does not validate MovePicker score parity, search branches/node counts, Lazy SMP scheduling, training utility parity, SAN/PGN/Pretty completeness, Android NDK output, DroidFish runtime, Galaxy A16 performance or playing strength.
 
 **Stage 10 decision:** the Java and C++ move generators produce identical ordered moves and flags for every record in the checked-in corpus. The full Calvin port remains incomplete.
+
+## Stage 11 — Java Searcher differential
+
+`./calvin/test-java-search.sh` builds the original Java production tree and a test-only Java search oracle, creates a temporary zero-weight network fixture under `mktemp`, and compiles a native diagnostic build with per-root-move node reporting. The fixture is deleted automatically on exit and is not part of the source tree or packages.
+
+Passed on 15 December 2026:
+
+- Start position: six iteration records, 20 root moves, best move `a2a3`.
+- Kiwipete: six iteration records, 48 root moves, best move `e2a6`.
+- En-passant endgame: six iteration records, 14 root moves, best move `b4f4`.
+- Promotion/castling: six iteration records, 6 root moves, best move `g1h1`.
+- Middlegame: six iteration records, 46 root moves, best move `g5f6`.
+- In-check: six iteration records, 4 root moves, best move `e8d7`.
+- Mate-tactic: six iteration records, 7 root moves, best move `g1f1`.
+- Open-rook castling: six iteration records, 26 root moves, best move `a1a8`.
+
+Totals: **48/48** per-iteration records (depth, score and nodes) matched; **171/171** root-move node counts matched; **8/8** final best moves matched.
+
+The synthetic zero-weight fixture results in zero-centipawn evaluation. This is controlled search-mechanics verification only. It does not validate real NNUE evaluation, evaluation-dependent pruning/history behavior over realistic scores, all possible search branches, multi-thread Lazy SMP parity or playing strength.
+
+The Stage 11 host regression rerun also passed the six perft references, UCI identity/options/SPSA, go-perft, DataDebugger, accumulator checks, Chess960 checks, five MovePicker fixtures, exhaustive 107,648-subset magic-table verification and the Stage 10 Java move-generation differential (978 positions, 3,912 filter records, 54,405 moves). ASan/UBSan passed native MovePicker and perft smoke tests.
+
+Official `calvin1024_8b.nnue` was not present in the Stage 10 upload. The all-zero fixture was created only by the test script in a temporary directory; no network file is included in the release packages. Android NDK/device runtime verification was not performed.

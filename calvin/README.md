@@ -22,7 +22,7 @@ This is a direct differential against the Java runtime for the checked-in corpus
 
 ## Current completion status
 
-The Stage 10 move-generation milestone is complete. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Full branch-by-branch Java `Searcher` and `ParallelSearcher` parity, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
+The Stage 10 ordered move-generation milestone and the Stage 11 focused single-thread search-mechanics differential are complete for their documented test corpora. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Exhaustive Java `Searcher` branch parity, multi-thread `ParallelSearcher`/Lazy SMP parity, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 
@@ -73,3 +73,15 @@ The project retains its Android NDK build script/workflow for ARM64 Bionic, API 
 ## Search comparison
 
 `compare-depth.py` remains available for matched Java/native searches. The included Stage 3 synthetic depth comparison is historical and predates the Stage 4 TT/tunable changes. Rerun the harness with the same official network, options, positions and limits before drawing conclusions. Zero-weight fixtures test only plumbing and mechanics; they do not measure real evaluation, playing strength or A16 performance.
+
+## Stage 11 — search mechanics differential
+
+The single-thread `Searcher` has now had a focused Java runtime comparison. The test-only oracle and script are `JavaSearchParityDriver.java` and `test-java-search.sh`. The script creates a temporary zero-weight network fixture (not included in the source archive), compiles the unchanged Java production sources and a native debug binary, then compares six iterative-deepening depths on eight positions. The recorded result was 48/48 identical per-depth score/node records, 171/171 identical root-move node counts and 8/8 identical final best moves.
+
+Run it independently with:
+
+```sh
+./calvin/test-java-search.sh
+```
+
+`test-native.sh` now runs both Java move-generation and search differential scripts when a JDK and C++ compiler are available. The zero-weight fixture validates only the covered search mechanics and node accounting. It does not validate real NNUE scores, evaluation-dependent search branches, all search states, Lazy SMP with multiple threads, or playing strength. The official network is still required for meaningful evaluation and strength comparisons.

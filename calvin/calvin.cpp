@@ -52,9 +52,9 @@ std::atomic<bool> UCI_OUTPUT_ENABLED{true};
 int tunable_value(const char* name,int fallback);
 int see_value(int type);
 
-constexpr int MAX_PLY = 96;
-constexpr int INF = 32000;
-constexpr int MATE = 30000;
+constexpr int MAX_PLY = 256; // Matches Java Search.MAX_DEPTH.
+constexpr int INF = 32767; // Matches Java Score.MAX / -Score.MIN.
+constexpr int MATE = 32766; // Matches Java Score.MATE.
 constexpr int MATE_BOUND = MATE - MAX_PLY;
 constexpr int HIDDEN = 1024;
 constexpr int INPUTS = 768;
@@ -1341,7 +1341,7 @@ public:
         if(table.size()<BUCKET_SIZE)return;
         const size_t first=bucket_index(key);const uint32_t wanted=static_cast<uint32_t>(key);
         // Match HashEntry.calculateMateScore() in Java.
-        if(score>MATE_BOUND)score-=ply;else if(score< -MATE_BOUND)score+=ply;
+        if(score>=MATE_BOUND)score-=ply;else if(score<=-MATE_BOUND)score+=ply;
         size_t replacement=first;int minDepth=std::numeric_limits<int>::max();bool replacedByAge=false;
         for(size_t i=first;i<first+BUCKET_SIZE;++i){
             TTEntry& e=table[i];
@@ -1365,7 +1365,7 @@ public:
         return static_cast<int>(filled);
     }
     size_t bytes()const{std::shared_lock<std::shared_mutex> lock(mutex);return table.size()*sizeof(TTEntry);}
-    static int score_from_tt(int s,int ply){return s>MATE_BOUND?s+ply:s< -MATE_BOUND?s-ply:s;}
+    static int score_from_tt(int s,int ply){return s>=MATE_BOUND?s+ply:s<=-MATE_BOUND?s-ply:s;}
 };
 
 struct SearchLimits {
@@ -1425,11 +1425,14 @@ class Searcher {
     int previousScore = 0;
     int bestMoveStability = 0;
     int scoreStability = 0;
+    int nmpPly = 0;
+    bool enforceHardLimits = false;
 
     bool should_stop() {
         if (stop.load(std::memory_order_relaxed)) return true;
-        // Match Java's hard-limit polling cadence (SearchLimits checks every 4096 nodes).
-        if(!pondering.load(std::memory_order_relaxed)&&(nodes&4095ULL)==0){
+        // Only Java thread 0 enforces hard node/time limits; helpers are aborted
+        // when the main search finishes, rather than terminating the shared search.
+        if(enforceHardLimits&&!pondering.load(std::memory_order_relaxed)&&(nodes&4095ULL)==0){
             if(hardNodeLimit>0&&nodes>=hardNodeLimit){stop.store(true,std::memory_order_relaxed);return true;}
             if(hasHardDeadline&&std::chrono::steady_clock::now()>=hardDeadline){stop.store(true,std::memory_order_relaxed);return true;}
         }
@@ -1807,86 +1810,102 @@ private:
 
     int qsearch(int alpha,int beta,int ply){
         if(should_stop())return alpha;
-        ++nodes; seldepth=std::max(seldepth,ply);
-        if(ply>=MAX_PLY-1)return evaluate(board,accum[ply]);
         if(ply>0&&board.drawn())return 0;
+        if(ply>=MAX_PLY)return board.in_check()?0:evaluate(board,accum[ply]);
+        seldepth=std::max(seldepth,ply+1);
+        const bool pvNode=beta-alpha>1;
         TTEntry te{};
         const bool ttHit=tt.probe(board.key,te);
         Move hash{}; if(ttHit)hash.v=te.move();
-        int rawStaticEval=-INF, stand=-INF;
+        const bool ttPv=pvNode||(ttHit&&te.pv());
+        if(!pvNode&&ttHit){
+            const int ttScore=TranspositionTable::score_from_tt(te.score(),ply);
+            const bool within=te.bound()==BOUND_EXACT
+                ||(te.bound()==BOUND_UPPER&&ttScore<=alpha)
+                ||(te.bound()==BOUND_LOWER&&ttScore>=beta);
+            if(within)return ttScore;
+        }
+        int rawStaticEval=-INF,stand=-INF;
         Bound qBound=BOUND_UPPER;
         const bool check=board.in_check();
         if(!check){
             rawStaticEval=ttHit?te.eval():evaluate(board,accum[ply]);
-            stand=rawStaticEval;
+            const int correction=hash?0:correction_value(ply);
+            stand=rawStaticEval+correction;
+            if(!ttHit)tt.store(board.key,Move{},0,rawStaticEval,0,BOUND_NONE,0,ttPv);
             if(ttHit){
-                int tts=TranspositionTable::score_from_tt(te.score(),ply);
-                if(te.bound()==BOUND_EXACT)stand=tts;
-                else if(te.bound()==BOUND_LOWER&&tts>=rawStaticEval)stand=tts;
-                else if(te.bound()==BOUND_UPPER&&tts<=rawStaticEval)stand=tts;
+                const int ttScore=TranspositionTable::score_from_tt(te.score(),ply);
+                const bool canUse=te.bound()==BOUND_EXACT
+                    ||(te.bound()==BOUND_LOWER&&ttScore>=rawStaticEval)
+                    ||(te.bound()==BOUND_UPPER&&ttScore<=rawStaticEval);
+                if(canUse)stand=ttScore;
             }
             if(stand>=beta){
-                if(!ttHit||te.bound()==BOUND_NONE)tt.store(board.key,Move{},stand,rawStaticEval,-1,BOUND_LOWER,ply);
+                if(!ttHit||te.bound()==BOUND_NONE)
+                    tt.store(board.key,Move{},stand,rawStaticEval,0,BOUND_LOWER,ply,ttPv);
                 return stand;
             }
-            if(stand>alpha){alpha=stand;qBound=BOUND_EXACT;}
+            if(stand>alpha)alpha=stand;
         }
         int bestScore=check?-INF:stand;
-        const int futilityScore=bestScore+tunable_value("QsFpMargin",116); // Calvin QsFpMargin=116.
+        const int futilityScore=bestScore+tunable_value("QsFpMargin",116);
         SearchMovePicker movePicker(*this, board, ply, hash, check, true);
-        int moveCount = 0;
+        int moveCount=0;
         PickedMove picked;
-        while (movePicker.next(picked)) {
-            Move m = picked.move;
-            const int movingType = type_of(picked.piece);
-            const bool capture = picked.captured != 0;
-            const bool promotion = m.promotion();
-            const bool quiet = picked.isQuiet();
-            const int capturedType = capture ? type_of(picked.captured) : -1;
+        while(movePicker.next(picked)){
+            Move m=picked.move;
+            const int movingType=type_of(picked.piece);
+            const bool capture=picked.captured!=0;
+            const bool promotion=m.promotion();
+            const bool quiet=picked.isQuiet();
+            const int capturedType=capture?type_of(picked.captured):-1;
             ++moveCount;
-            const bool recapture = ply > 0 && stackMoves[ply - 1] && stackMoves[ply - 1].to() == m.to();
-            if (!check && capture && !promotion && !recapture && capturedType >= 0
-                    && stand + see_value(capturedType) + tunable_value("DpMargin", 108) < alpha) continue;
-            if (!check && capture && !recapture && futilityScore <= alpha && !see_ge(board, m, 1)) {
-                bestScore = std::max(bestScore, futilityScore);
+            const bool recapture=ply>0&&stackMoves[ply-1]&&stackMoves[ply-1].to()==m.to();
+            if(!check&&capture&&!promotion&&!recapture&&capturedType>=0
+                    &&stand+see_value(capturedType)+tunable_value("DpMargin",108)<alpha)continue;
+            if(!check&&capture&&!recapture&&futilityScore<=alpha&&!see_ge(board,m,1)){
+                bestScore=std::max(bestScore,futilityScore);
                 continue;
             }
-            if (!check && !recapture && !see_ge(board, m, tunable_value("QsSeeThreshold", -42))) continue;
-            if (check && moveCount > 1 && quiet && std::abs(bestScore) <= MATE_BOUND) break;
-
-            Undo undo = board.do_move(m);
-            stackMoves[ply] = m;
-            stackPieceTypes[ply] = static_cast<int8_t>(movingType);
-            stackCaptures[ply] = static_cast<uint8_t>(capture);
-            update_accumulator(board, undo, accum[ply], accum[ply + 1]);
-            const int score = -qsearch(-beta, -alpha, ply + 1);
+            if(!check&&!recapture&&!see_ge(board,m,tunable_value("QsSeeThreshold",-42)))continue;
+            if(check&&moveCount>1&&quiet&&std::abs(bestScore)<MATE_BOUND)break;
+            Undo undo=board.do_move(m);
+            ++nodes;
+            stackMoves[ply]=m;
+            stackPieceTypes[ply]=static_cast<int8_t>(movingType);
+            stackCaptures[ply]=static_cast<uint8_t>(capture);
+            update_accumulator(board,undo,accum[ply],accum[ply+1]);
+            const int score=-qsearch(-beta,-alpha,ply+1);
             board.undo_move(undo);
-            if (should_stop()) return alpha;
-            if (score > bestScore) bestScore = score;
-            if (score > alpha) {
-                alpha = score;
-                qBound = BOUND_EXACT;
-                if (alpha >= beta) { qBound = BOUND_LOWER; break; }
+            stackMoves[ply]=Move{};
+            stackPieceTypes[ply]=-1;
+            stackCaptures[ply]=0;
+            if(score>bestScore)bestScore=score;
+            if(score>alpha){
+                alpha=score;
+                qBound=BOUND_EXACT;
+                if(alpha>=beta){qBound=BOUND_LOWER;break;}
             }
         }
         if(check&&moveCount==0)return -MATE+ply;
-        if(bestScore>=beta&&std::abs(bestScore)<=MATE_BOUND&&std::abs(beta)<=MATE_BOUND){
-            bestScore=(bestScore+beta)/2; // Calvin's fail-medium qsearch fail-high.
+        if(bestScore>=beta&&std::abs(bestScore)<MATE_BOUND&&std::abs(beta)<MATE_BOUND){
+            bestScore=(bestScore+beta)/2;
             qBound=BOUND_LOWER;
         }
-        if(!stop.load())tt.store(board.key,Move{},bestScore,rawStaticEval,-1,qBound,ply);
+        if(!should_stop())tt.store(board.key,Move{},bestScore,rawStaticEval,0,qBound,ply,ttPv);
         return bestScore;
     }
 
-    int search(int depth,int ply,int alpha,int beta,bool pvNode,bool cutNode=false,bool allowNull=true){
+    int search(int depth,int ply,int alpha,int beta,bool pvNode,bool cutNode=false){
         if(should_stop())return alpha;
-        ++nodes; seldepth=std::max(seldepth,ply);
-        if(ply>0&&board.drawn())return 0;
-        if(ply>=MAX_PLY-1)return board.in_check()?0:evaluate(board,accum[ply]);
-        const bool rootNode=ply==0;
         const bool inCheck=board.in_check();
+        if(depth<=0&&!inCheck)return qsearch(alpha,beta,ply);
         if(depth<0)depth=0;
-        if(ply<MAX_PLY){killers[ply+1]={0,0};stackFailHighCount[ply]=0;}
+        if(ply>0&&board.drawn())return 0;
+        seldepth=std::max(seldepth,ply+1);
+        if(ply>=MAX_PLY)return inCheck?0:evaluate(board,accum[ply]);
+        const bool rootNode=ply==0;
+        if(ply<MAX_PLY){killers[ply+1]={0,0};stackFailHighCount[ply+2]=0;}
         alpha=std::max(alpha,-MATE+ply);beta=std::min(beta,MATE-ply);if(alpha>=beta)return alpha;
         const int originalAlpha=alpha;
         stackPvDistance[ply]=pvNode?0:(ply>0?stackPvDistance[ply-1]+1:0);
@@ -1919,18 +1938,16 @@ private:
         if(!rootNode&&(pvNode||cutNode)&&(!ttHit||!ttMove||te.depth()<depth-tunable_value("IirDepth",4))&&depth>=tunable_value("IirDepth",4))--depth;
         if(depth<=0&&!inCheck)return qsearch(alpha,beta,ply);
 
-        int rawStaticEval=-INF,uncorrectedEval=-INF,staticEval=0,complexity=0;
+        int rawStaticEval=-INF,uncorrectedEval=-INF,staticEval=-INF,complexity=0;
         if(singularSearch){
-            rawStaticEval=stackRawStaticEval[ply];
-            uncorrectedEval=rawStaticEval;
             staticEval=stackStaticEval[ply];
-            complexity=stackComplexity[ply];
         } else if(!inCheck){
             rawStaticEval=ttHit?te.eval():evaluate(board,accum[ply]);
             uncorrectedEval=rawStaticEval;
             const int correction=ttMove?0:correction_value(ply);
-            complexity=ttMove?0:correction_complexity(ply);
+            complexity=correction_complexity(ply);
             staticEval=rawStaticEval+correction;
+            if(!ttHit)tt.store(board.key,Move{},0,rawStaticEval,0,BOUND_NONE,0,ttPv);
             if(ttHit){
                 const int ttScore=TranspositionTable::score_from_tt(te.score(),ply);
                 const bool canUse=(te.bound()==BOUND_EXACT)
@@ -1961,8 +1978,15 @@ private:
         if(!singularSearch&&!inCheck&&!rootNode&&priorReduction>=tunable_value("HindsightExtensionLimit",3)&&stackHasStaticEval[ply-1]
                 &&staticEval+stackStaticEval[ply-1]<tunable_value("HindsightEvalDiff",2))++depth;
 
-        const bool improving=!rootNode&&ply>1&&!inCheck&&staticEval>stackStaticEval[ply-2];
-        const bool opponentWorsening=!rootNode&&!inCheck&&stackHasStaticEval[ply-1]
+        // Java Searcher defines improving as false at the root; only non-root
+        // nodes consult the two-/four-ply static-evaluation history.
+        bool improving=false;
+        if(!rootNode&&!inCheck&&staticEval>=-MATE&&staticEval<=MATE){
+            if(ply>1&&stackHasStaticEval[ply-2])improving=staticEval>stackStaticEval[ply-2];
+            else if(ply>3&&stackHasStaticEval[ply-4])improving=staticEval>stackStaticEval[ply-4];
+            else improving=true;
+        }
+        const bool opponentWorsening=!rootNode&&!inCheck
                 &&staticEval+stackStaticEval[ply-1]>1;
 
         // Pre-move pruning: source defaults for reverse futility, razoring and
@@ -1972,17 +1996,21 @@ private:
             if(depth<=tunable_value("RfpDepth",9)&&std::abs(alpha)<MATE_BOUND&&staticEval-rfpMargin>=beta)
                 return beta+(staticEval-beta)/3;
             if(depth<=tunable_value("RazorDepth",4)&&staticEval+tunable_value("RazorMargin",473)*depth<alpha){int razor=qsearch(alpha,alpha+1,ply);if(razor<alpha)return razor;}
-            if(allowNull&&ply>0&&depth>=tunable_value("NmpDepth",0)&&std::abs(beta)<MATE_BOUND
+            if(ply>=nmpPly&&ply>0&&stackMoves[ply-1]
+                    &&depth>=tunable_value("NmpDepth",0)&&std::abs(beta)<MATE_BOUND
                     &&board.has_non_pawn_material(board.white_to_move?WHITE:BLACK)
                     &&staticEval>=beta&&(!ttHit||cutNode
                     ||TranspositionTable::score_from_tt(te.score(),ply)>=beta)){
                 Undo nu=board.do_null();accum[ply+1]=accum[ply];
                 int r=tunable_value("NmpBase",3)+depth/tunable_value("NmpDivisor",2)+std::min(tunable_value("NmpEvalMaxReduction",4),std::max(0,(staticEval-beta)/tunable_value("NmpEvalScale",204)));
-                int score=-search(depth-r,ply+1,-beta,-beta+1,false,!cutNode,false);
+                int score=-search(depth-r,ply+1,-beta,-beta+1,false,!cutNode);
                 board.undo_move(nu);
+                ++nodes;
                 if(score>=beta){
-                    if(depth<=14)return std::abs(score)>MATE_BOUND?beta:score;
-                    int verify=search(depth-r,ply,beta-1,beta,false,true,false);
+                    if(nmpPly>0||depth<=14)return std::abs(score)>=MATE_BOUND?beta:score;
+                    nmpPly=(3*(depth-r)/4)+ply;
+                    int verify=search(depth-r,ply,beta-1,beta,false,true);
+                    nmpPly=0;
                     if(verify>=beta)return score;
                 }
             }
@@ -2003,7 +2031,7 @@ private:
             const int side = board.white_to_move ? WHITE : BLACK;
             const bool goodNoisy = picked.isGoodNoisy();
             const bool badNoisy = picked.isBadNoisy();
-            const bool isMateScore = std::abs(best) > MATE_BOUND;
+            const bool isMateScore = std::abs(best) >= MATE_BOUND;
             const int histScore = picked.historyScore;
             ++moveCount;
 
@@ -2012,10 +2040,13 @@ private:
             const int lmrMinMoves=(pvNode?tunable_value("LmrMinPvMoves",4):tunable_value("LmrMinMoves",3))+(rootNode?1:0);
             const bool doLmr=depth>=tunable_value("LmrDepth",2)&&moveCount>=lmrMinMoves&&(!goodNoisy||!ttPv);
             if(doLmr){
-                const double base=capture?tunable_value("LmrCapBase",93)/100.0:tunable_value("LmrBase",92)/100.0;
-                const double divisor=capture?tunable_value("LmrCapDivisor",307)/100.0:tunable_value("LmrDivisor",309)/100.0;
-                int r=static_cast<int>(std::lround((base+
-                    (std::log(static_cast<double>(moveCount))*std::log(static_cast<double>(std::max(1,depth))))/divisor)*1024.0));
+                const float base=capture?static_cast<float>(tunable_value("LmrCapBase",93))/100.0f
+                                        :static_cast<float>(tunable_value("LmrBase",92))/100.0f;
+                const float divisor=capture?static_cast<float>(tunable_value("LmrCapDivisor",307))/100.0f
+                                           :static_cast<float>(tunable_value("LmrDivisor",309))/100.0f;
+                const int tableReduction=static_cast<int>(std::lround(static_cast<double>(base)
+                    +(std::log(static_cast<double>(moveCount))*std::log(static_cast<double>(depth)))/static_cast<double>(divisor)));
+                int r=tableReduction*1024;
                 r-=ttPv?tunable_value("LmrPvNode",1264):0;
                 r+=cutNode?tunable_value("LmrCutNode",1910):0;
                 r+=!improving?tunable_value("LmrNotImproving",275):0;
@@ -2026,7 +2057,6 @@ private:
                 r+=(ply>0&&stackFailHighCount[ply-1]>2)?tunable_value("LmrCutoffCount",1088):0;
                 r-=complexity/tunable_value("LmrComplexityDivisor",6096);
                 reduction=std::max(0,r/1024);
-                reduction=std::min(reduction,std::max(0,depth-1));
             }
             const int reducedDepth=depth-reduction;
 
@@ -2043,7 +2073,7 @@ private:
             }
             const int badNoisyMargin=staticEval+tunable_value("BnpScale",113)*depth+tunable_value("BnpOffset",383)*moveCount/tunable_value("BnpDivisor",133);
             if(!inCheck&&depth<tunable_value("BnpDepth",6)&&badNoisy&&badNoisyMargin<=alpha){
-                if(std::abs(best)<=MATE_BOUND&&best<=badNoisyMargin)best=badNoisyMargin;
+                if(std::abs(best)<MATE_BOUND&&best<=badNoisyMargin)best=badNoisyMargin;
                 break;
             }
             if(!pvNode&&!rootNode&&depth<=tunable_value("SeeMaxDepth",10)&&moveCount>1&&!goodNoisy&&!isMateScore){
@@ -2058,7 +2088,7 @@ private:
                 const int singularBeta=std::max(-MATE+1,ttScore-depth*tunable_value("SeBetaMargin",31)/16);
                 const int singularDepth=(depth-tunable_value("SeReductionOffset",1))/tunable_value("SeReductionDivisor",3);
                 stackExcludedMoves[ply]=m;
-                const int singularScore=search(singularDepth,ply,singularBeta-1,singularBeta,false,cutNode,allowNull);
+                const int singularScore=search(singularDepth,ply,singularBeta-1,singularBeta,false,cutNode);
                 stackExcludedMoves[ply]=Move{};
                 if(singularScore<singularBeta){
                     extension=(!pvNode&&singularScore<singularBeta-tunable_value("SeDoubleExtMargin",19))?2:1;
@@ -2068,19 +2098,21 @@ private:
             }
 
             Undo u=board.do_move(m);
+            ++nodes;
             stackMoves[ply]=m;
             stackPieceTypes[ply]=static_cast<int8_t>(movingType);
             stackCaptures[ply]=static_cast<uint8_t>(capture);
             stackReduction[ply]=reduction;
             update_accumulator(board,u,accum[ply],accum[ply+1]);
             const int childDepth=depth+extension-1;
-            int score;
+            int score=0;
             if(doLmr){
-                score=-search(childDepth-reduction,ply+1,-alpha-1,-alpha,false,true,allowNull);
+                score=-search(childDepth-reduction,ply+1,-alpha-1,-alpha,false,true);
+                stackReduction[ply]=0;
                 if(score>alpha&&reduction>0){
                     const int deeper=(score>best+tunable_value("LmrDeeperBase",37)+tunable_value("LmrDeeperScale",5)*childDepth)?1:0;
                     const int shallower=(score<best+childDepth)?1:0;
-                    score=-search(childDepth+deeper-shallower,ply+1,-alpha-1,-alpha,false,!cutNode,allowNull);
+                    score=-search(childDepth+deeper-shallower,ply+1,-alpha-1,-alpha,false,!cutNode);
                     if(quiet&&(score<=alpha||score>=beta)){
                         const int cb=score>=beta?std::min(tunable_value("ContHistBonusScale",204)*depth,tunable_value("ContHistBonusMax",1229)):-std::min(tunable_value("ContHistMalusScale",205)*depth,tunable_value("ContHistMalusMax",1067));
                         for(int back:{1,2}){
@@ -2091,26 +2123,27 @@ private:
                         }
                     }
                 }
-                if(pvNode&&score>alpha&&score<beta)score=-search(childDepth,ply+1,-beta,-alpha,true,false,allowNull);
-            } else {
-                if(moveCount==1){
-                    score=-search(childDepth,ply+1,-beta,-alpha,pvNode,false,allowNull);
-                } else {
-                    score=-search(childDepth,ply+1,-alpha-1,-alpha,false,!cutNode,allowNull);
-                    if(pvNode&&score>alpha&&score<beta)
-                        score=-search(childDepth,ply+1,-beta,-alpha,true,false,allowNull);
-                }
+            } else if(!pvNode||moveCount>1){
+                score=-search(childDepth,ply+1,-alpha-1,-alpha,false,!cutNode);
             }
+            if(pvNode&&(moveCount==1||score>alpha))
+                score=-search(childDepth,ply+1,-beta,-alpha,true,false);
             board.undo_move(u);
+            stackMoves[ply]=Move{};
+            stackPieceTypes[ply]=-1;
+            stackCaptures[ply]=0;
+            stackReduction[ply]=0;
             if(rootNode)rootMoveNodes[m.from()][m.to()]+=(nodes-nodesBeforeMove);
             if(should_stop())return alpha;
-            if(score>best){best=score;bestMove=m;}
+            if(score>best)best=score;
             if(score>alpha){
+                bestMove=m;
                 alpha=score;
                 if(rootNode){iterationBest=m;iterationBestScore=score;}
                 if(alpha>=beta){
                     const int historyDepth=depth+(staticEval<=alpha?1:0)+(best>beta+tunable_value("BetaHistoryBonusMargin",53)?1:0);
-                    if(quiet){
+                    const bool bestCapture=m.ep()||board.sq[m.to()]!=0;
+                    if(!bestCapture){
                         update_quiet(m,ply,historyDepth,true);
                         for(Move bad:quietsTried)update_quiet(bad,ply,historyDepth,false);
                     } else if(capture){
@@ -2122,31 +2155,41 @@ private:
                 }
                 // Alpha raise reduction: after an alpha-improving move, slightly
                 // lower the remaining move-loop depth in Calvin's configured band.
-                if(depth>tunable_value("AlphaReductionMinDepth",2)&&depth<tunable_value("AlphaReductionMaxDepth",12)&&std::abs(score)<=MATE_BOUND)--depth;
+                if(depth>tunable_value("AlphaReductionMinDepth",2)&&depth<tunable_value("AlphaReductionMaxDepth",12)&&std::abs(score)<MATE_BOUND)--depth;
             }
             if(m!=bestMove){
                 if(capture&&captureTried<16){capturesTried.push_back(m);++captureTried;}
-                else if(quiet&&quietTried<16){quietsTried.push_back(m);++quietTried;}
+                else if(!capture&&quietTried<16){quietsTried.push_back(m);++quietTried;}
             }
         }
         if(moveCount==0)return singularSearch?alpha:(inCheck?-MATE+ply:0);
         Bound bound=best<=originalAlpha?BOUND_UPPER:best>=beta?BOUND_LOWER:BOUND_EXACT;
         if(bound==BOUND_UPPER&&ply>0&&stackMoves[ply-1]&&!stackCaptures[ply-1]&&!stackMoves[ply-1].promotion())
             update_quiet(stackMoves[ply-1],ply-1,depth,true);
-        const bool bestIsQuiet=bestMove&&!bestMove.promotion()&&!bestMove.ep()&&!board.sq[bestMove.to()];
-        if(!singularSearch&&!inCheck&&std::abs(best)<=MATE_BOUND&&bestIsQuiet
+        const bool bestIsQuiet=!bestMove||(!bestMove.promotion()&&!bestMove.ep()&&!board.sq[bestMove.to()]);
+        if(!singularSearch&&!inCheck&&std::abs(best)<MATE_BOUND&&bestIsQuiet
                 &&!(bound==BOUND_LOWER&&uncorrectedEval>=best)
                 &&!(bound==BOUND_UPPER&&uncorrectedEval<=best))
             update_correction_history(ply,depth,best,staticEval);
-        if(!singularSearch&&!ttPrune)tt.store(board.key,bestMove,best,rawStaticEval,depth,bound,ply,ttPv);
+        if(!should_stop()&&!singularSearch&&!ttPrune)tt.store(board.key,bestMove,best,rawStaticEval,depth,bound,ply,ttPv);
         if(ply==0&&bestMove)iterationBest=bestMove;
         return best;
     }
 
 public:
+#ifdef CALVIN_SEARCH_DEBUG
+    void debug_print_root_nodes() const {
+        for (Move move : generate_legal(const_cast<Board&>(board))) {
+            const uint64_t count = rootMoveNodes[move.from()][move.to()];
+            std::cerr << "ROOTMOVE " << move_to_uci(move) << " " << count << "\n";
+        }
+    }
+#endif
     Searcher(Board& b,TranspositionTable& t,std::atomic<bool>& s,std::atomic<bool>& p):board(b),tt(t),stop(s),pondering(p),continuationHistory(2u*6u*64u*6u*64u,0){stackPieceTypes.fill(-1);}
-    NativeSearchResult run(const SearchLimits& limits, bool mainThread) {
-        start = std::chrono::steady_clock::now();
+    NativeSearchResult run(const SearchLimits& limits, bool mainThread,
+                           std::chrono::steady_clock::time_point searchStart) {
+        start = searchStart;
+        enforceHardLimits = mainThread;
         softTimeMs = limits.softTimeMs;
         hardTimeMs = limits.hardTimeMs;
         nodeLimit=limits.nodeLimit;
@@ -2159,6 +2202,7 @@ public:
         nodes = 0;
         seldepth = 0;
         rootMoveNodes = {};
+        nmpPly = 0;
         stackMoves = {};
         stackPieceTypes.fill(-1);
         stackCaptures = {};
@@ -2184,26 +2228,37 @@ public:
                 return std::find(limits.searchMoves.begin(), limits.searchMoves.end(), m) == limits.searchMoves.end();
             }), rootMoves.end());
         }
-        if (rootMoves.empty()) return NativeSearchResult{};
-        if (rootMoves.size()==1) { NativeSearchResult only; only.best=rootMoves.front(); return only; }
+        if(rootMoves.empty()){
+            if(mainThread&&UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))
+                std::cout<<"info error no legal moves"<<std::endl;
+            NativeSearchResult none; none.depth=1; none.score=0; none.nodes=0; none.seldepth=0; none.time=elapsed_ms();
+            return none;
+        }
+        if(rootMoves.size()==1){
+            NativeSearchResult only; only.best=rootMoves.front(); only.score=rootEval; only.depth=1;
+            only.seldepth=0; only.nodes=0; only.time=elapsed_ms();
+            if(mainThread){SearchInfo info;info.depth=1;info.seldepth=0;info.score=rootEval;info.nodes=0;info.time=only.time;print_info(info);}
+            return only;
+        }
 
         Move best = rootMoves[0];
         int prevScore = 0;
         int completedDepth = 0;
+        int resultDepth = 1;
         int alpha = -INF, beta = INF;
         int window=tunable_value("AspDeltaBase",12),windowExpansions=0,aspirationReduction=0;
         const int maxDepth=std::clamp(limits.depth,1,MAX_PLY);
         for(int depth=1;depth<maxDepth&&!should_stop();++depth){
-            // Calvin checks node and soft-time limits between completed iterations.
-            if (depth > 1 && ((nodeLimit > 0 && nodes >= nodeLimit) ||
-                (!limits.infinite && soft_limit_reached(depth, prevScore, best)))) break;
-
+            resultDepth=depth;
+            // Match Java's soft-limit check before every iterative-deepening iteration.
+            if(!limits.infinite&&soft_limit_reached(depth,prevScore,best))break;
+            seldepth=0;
             int score = -INF;
             bool completed = false;
             do {
                 iterationBest = Move{};
                 iterationBestScore = -INF;
-                score = search(std::max(1,depth-aspirationReduction),0,alpha,beta,true,false,true);
+                score = search(std::max(1,depth-aspirationReduction),0,alpha,beta,true,false);
                 if (stop.load()) break;
                 if(depth>tunable_value("AspMinDepth",4)&&score<=alpha){
                     beta=(alpha+beta)/2;alpha=std::max(-INF,alpha-window);
@@ -2250,11 +2305,12 @@ public:
                 }
             }
             if (stop.load() || !completed) break;
-            if (std::abs(score) > MATE_BOUND) break;
+            if (std::abs(score) >= MATE_BOUND) break;
+            resultDepth=depth+1;
         }
 
         NativeSearchResult result;
-        result.best=best; result.depth=completedDepth; result.seldepth=seldepth;
+        result.best=best; result.depth=resultDepth; result.seldepth=seldepth;
         result.score=prevScore; result.nodes=nodes; result.time=elapsed_ms();
         result.pv=pv_line(20);
         return result;
@@ -2374,7 +2430,7 @@ public:
     }
 
     static std::mutex& output_mutex(){static std::mutex m;return m;}
-    void print_info(const SearchInfo& i){if(!UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))return;std::lock_guard<std::mutex> lock(output_mutex());std::cout<<"info depth "<<i.depth<<" seldepth "<<i.seldepth<<" score ";if(std::abs(i.score)>MATE_BOUND){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}else std::cout<<"cp "<<i.score;std::cout<<" nodes "<<i.nodes<<" nps "<<(i.time>0?i.nodes*1000/i.time:0)<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";for(Move m:i.pv)std::cout<<' '<<move_to_uci(m);std::cout<<std::endl;}
+    void print_info(const SearchInfo& i){if(!UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))return;std::lock_guard<std::mutex> lock(output_mutex());std::cout<<"info depth "<<i.depth<<" seldepth "<<i.seldepth<<" score ";if(std::abs(i.score)>=MATE_BOUND){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}else std::cout<<"cp "<<i.score;std::cout<<" nodes "<<i.nodes<<" nps "<<(i.time>0?i.nodes*1000/i.time:0)<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";for(Move m:i.pv)std::cout<<' '<<move_to_uci(m);std::cout<<std::endl;}
 };
 
 std::mutex& output_mutex() { static std::mutex m; return m; }
@@ -2605,7 +2661,7 @@ class UCIEngine {
         }
     }
     void run_parallel(const SearchLimits& limits){
-        tt.new_search();
+        const auto searchStart=std::chrono::steady_clock::now();
         std::vector<NativeSearchResult> results(searchers.size());
         std::vector<std::thread> workers; workers.reserve(searchers.size());
         std::atomic<bool> startGate{false};
@@ -2613,7 +2669,7 @@ class UCIEngine {
             *threadBoards[i]=board;
             workers.emplace_back([&,i]{
                 while(!startGate.load(std::memory_order_acquire)) std::this_thread::yield();
-                results[i]=searchers[i]->run(limits,i==0);
+                results[i]=searchers[i]->run(limits,i==0,searchStart);
                 // Calvin's ParallelSearcher aborts all helper searchers when
                 // its main-thread iterative search returns.
                 if(i==0) stop.store(true,std::memory_order_release);
@@ -2621,10 +2677,14 @@ class UCIEngine {
         }
         startGate.store(true,std::memory_order_release);
         for(auto& thread:workers) if(thread.joinable()) thread.join();
+#ifdef CALVIN_SEARCH_DEBUG
+        searchers[0]->debug_print_root_nodes();
+#endif
         NativeSearchResult selected{};
         uint64_t totalNodes=0;
         for(const auto& r:results){totalNodes+=r.nodes;if(r.depth>=selected.depth)selected=r;}
-        (void)totalNodes;
+        selected.nodes=totalNodes;
+        tt.new_search();
         std::lock_guard<std::mutex> lock(output_mutex());
         std::cout<<"bestmove "<<move_to_uci(selected.best);
         if(ponderEnabled && selected.best) {
@@ -2727,12 +2787,12 @@ class UCIEngine {
         SearchLimits limits;limits.softTimeMs=30000;limits.hardTimeMs=30000;
         limits.nodeLimit=static_cast<uint64_t>(std::max(1,softNodes));
         limits.hardNodeLimit=static_cast<uint64_t>(std::max(1,hardNodes));
-        const NativeSearchResult searched=worker.searcher->run(limits,true);
+        const NativeSearchResult searched=worker.searcher->run(limits,true,std::chrono::steady_clock::now());
         if(!searched.best)return {};
         // Match Java's Board.pieceAt(bestMove.to()) capture filter.
         if(worker.board.sq[searched.best.to()]!=0)return {};
         int score=searched.score;
-        if(std::abs(score)>MATE_BOUND||std::abs(score)>=10000)return {};
+        if(std::abs(score)>=MATE_BOUND||std::abs(score)>=10000)return {};
         const bool badResult=(score>=1000&&lower_ascii(result)=="0.0")
             ||(score<=-1000&&lower_ascii(result)=="1.0");
         if(badResult)return {};
@@ -2863,7 +2923,7 @@ public:
             if(!board.set_fen(fen)){UCI_OUTPUT_ENABLED.store(previous,std::memory_order_relaxed);throw std::runtime_error("invalid built-in Bench FEN");}
             *threadBoards[0]=board;searchers[0]->clear_history();tt.new_search();stop.store(false,std::memory_order_relaxed);
             SearchLimits limits;limits.depth=10;
-            const auto result=searchers[0]->run(limits,true);totalNodes+=result.nodes;
+            const auto result=searchers[0]->run(limits,true,std::chrono::steady_clock::now());totalNodes+=result.nodes;
         }
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
         UCI_OUTPUT_ENABLED.store(previous,std::memory_order_relaxed);

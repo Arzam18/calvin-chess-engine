@@ -251,3 +251,47 @@ Stage 9 replaces the Stage 8 directional-ray candidate path with Java-derived ma
 - The native board remains mailbox-backed, and side/type bitboards are rebuilt at each generation call. The corpus comparison establishes exact ordered outputs for its covered positions and filters, not exhaustive all-position proof or equivalent runtime cost.
 
 **Stage 10 decision:** exact Java ordered move-generation parity is demonstrated for the checked-in 978-position corpus. Calvin remains incomplete because search/parallel-search parity, residual utilities, official-network validation, Android/device validation and playing-strength comparison remain open.
+
+## Stage 11 update — Java Searcher differential and search-state alignment
+
+**Date:** 15 December 2026  
+**Input:** Stage 10 complete-source archive.  
+**Engine identity:** `Calvin 6.1.1` unchanged.
+
+### Implementation
+
+- Matched the native search stack capacity and mate-score boundaries to Java (`MAX_DEPTH = 256`, `MATE = 32766`, inclusive `MATE_BOUND = MATE - MAX_DEPTH`) and corrected transposition-table mate-score normalization at the boundary.
+- Matched the Java null-move verification lifecycle: nested verification guard, depth-based direct-return rule, verification search window/cut-node mode and reset of the verification ply.
+- Aligned PVS/LMR call semantics, including the reduced null-window call, reduction reset before re-search, deeper/shallower re-search adjustment, cut-node inversion and PV full-window re-search condition.
+- Corrected root `improving` handling. Java explicitly defines the root as not improving; the native fallback had incorrectly marked it improving when no historical static evaluation existed. This changed LMR on later root moves. The fix removed the observed start-position node-count discrepancy.
+- Matched search-stack cleanup after make/unmake, two-ply-ahead fail-high counter initialization, fail-low best-move handling, and singular-search static-evaluation reuse.
+- Aligned correction-history complexity calculation and dynamic correction handling with Java, including the path where a TT move is present.
+- Corrected quiet/capture history classification at beta cutoffs to derive capture status from the actual board move rather than the MovePicker stage label (a TT move is not itself a quiet stage). Kept non-captures in the quiet-history penalty list, including non-capture promotions.
+- Matched Java iterative-search timing ownership for this native multi-thread runner: all worker searchers share a common start time, hard limits are enforced by the main thread, helpers are stopped when its iterative search exits, and TT age advances after workers join. Result node totals aggregate all worker results.
+- Added test-only `JavaSearchParityDriver.java` and `test-java-search.sh`. The test script builds the unchanged Java production tree, generates a temporary all-zero NNUE fixture outside the source tree, compiles a debug-instrumented native executable, and compares iterative-depth records, root-move node counts and best moves.
+
+### Java runtime search differential
+
+- Eight fixed FENs were tested: start position, Kiwipete, en-passant endgame, promotion/castling, middlegame, in-check, mate-tactic and open-rook castling.
+- Both runtimes completed six iterative-deepening iterations (depths 1 through 6) for each position.
+- **48/48 per-iteration score/node-count records matched.**
+- **171/171 root-move node counts matched.**
+- Final best moves matched on all eight positions.
+- The zero-weight fixture produced zero centipawn evaluations; this test therefore checks search control flow, pruning/reduction behavior on these fixtures, node accounting and root selection under the test conditions. It does not establish real-network evaluation parity, all search branches, broad-position search equivalence or playing-strength equivalence.
+
+### Other verification
+
+- Warning-clean GCC C++17 native build.
+- `test-native.sh` passed all six documented perft cases, UCI identity, 134 UCI options, 129 SPSA tunables, go-perft, DataDebugger, accumulator, Chess960, five MovePicker fixtures and exhaustive 107,648 magic blocker subsets.
+- The Stage 10 Java move-generation differential still passed: 978 positions × four filters, 3,912 result records and 54,405 emitted moves with no ordering/flag mismatch.
+- ASan/UBSan native mechanics run passed MovePicker verification, start-position perft depth 3 and Kiwipete depth 3.
+- The Java production source tree and `pom.xml` were compared with the Stage 10 archive and remained byte-identical. All added test sources/scripts are in the flat `calvin/` directory.
+
+### Remaining gaps and limits
+
+- The differential uses one search thread. `ParallelSearcher`/Lazy SMP scheduling, helper stop propagation under concurrent timing, root result aggregation with more than one thread and deterministic multi-thread behavior are not established by this test.
+- The zero-weight test fixture does not meaningfully exercise evaluation-dependent branches such as high-eval null-move pruning, fail-high/fail-low history updates across a realistic score distribution, correction-history learning or aspiration failures in a real search. It also cannot validate NNUE output or search strength.
+- The 8-position search corpus is a focused parity fixture, not exhaustive coverage of every search branch or legal position. More Java-vs-C++ differential positions, depths, tunable perturbations and official-network paired searches remain required.
+- `scoredata` timeout/error/progress parity, full Pretty output, remaining SAN/PGN utilities, official NNUE evaluation and incremental parity, Android NDK build/AArch64 disassembly, DroidFish runtime and Galaxy A16 testing remain open.
+
+**Stage 11 decision:** selected single-thread Java/C++ search mechanics now match across the checked-in eight-position, six-iteration oracle, including the tested root move node counts and best moves. This is a meaningful search-parity milestone, not proof of complete `Searcher` equivalence, Lazy SMP parity, NNUE parity or a final full port. Calvin remains incomplete.

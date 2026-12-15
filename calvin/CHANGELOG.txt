@@ -125,3 +125,17 @@ Stage 10 — exact Java ordered move-generation differential — 15 December 202
 - Kept `Calvin 6.1.1` UCI/version identity and all Java production/test sources unchanged.
 - Corrected `test-native.sh` to stop asserting unverified hard-coded NNUE output scores when the uploaded source does not contain the official network; it now runs the direct Java move-generation differential when JDK 17 is available.
 - Full search, utility, official NNUE, Android/device and playing-strength parity remain outstanding.
+
+Stage 11 — Java Searcher mechanics differential — 15 December 2026
+
+- Aligned native search stack bounds and mate-score/TT mate normalization with Java's 256-ply and inclusive mate-bound semantics.
+- Matched the null-move verification guard, return conditions, verification search window and nmpPly reset behavior.
+- Corrected PVS/LMR branch semantics, reduced-search cut-node handling, reduction reset and follow-up re-search windows.
+- Fixed root improving semantics to match Java's explicit false value at ply zero; this resolved a node-count mismatch affecting late root moves.
+- Aligned search-stack cleanup, fail-high counter lifecycle, fail-low best-move updates, singular-search static-evaluation reuse, correction-history complexity and beta-cutoff quiet/capture classification.
+- Matched shared search start time, main-thread hard-limit ownership, helper stop propagation and post-join TT age advancement in the native parallel runner; multithread parity remains unverified.
+- Added JavaSearchParityDriver.java and test-java-search.sh; the script creates its zero-weight NNUE fixture in a temporary directory and removes it on exit.
+- Java/C++ search differential: eight positions × six iterations; 48/48 per-depth score/node records, 171/171 root-move node counts and 8/8 final best moves matched.
+- The zero-weight fixture verifies mechanics only; it does not establish real NNUE evaluation, all branch coverage, Lazy SMP parity or playing strength.
+- Re-ran host native/perft/MovePicker/magic-table/accumulator/Chess960 tests and the Stage 10 978-position movegen oracle; ASan/UBSan mechanics smoke tests passed.
+- Official NNUE, complete search branch parity, multi-thread Lazy SMP, scoredata/Pretty/SAN/PGN utility parity, Android NDK/DroidFish/A16 tests and playing-strength validation remain open.
