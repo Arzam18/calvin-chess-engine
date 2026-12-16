@@ -243,3 +243,11 @@ Stage 17 — Java-exposed tunable API parity — 16 December 2026
 - `test-java-tunables.sh` passed 128 metadata/SPSA definitions, 256 min/max updates, six SEE values, all 126,990 valid LMR cells, out-of-range warning/assignment and the `-1` sentinel behavior.
 - Added the per-tunable Kiwipete search differential driver/harness (`JavaTunableSearchDriver.java`, `test-java-tunable-search.sh`); all 128 independent opposite-default perturbations matched Java at completed depth 6 for score, nodes and best move.
 - Original Java production/test sources, `pom.xml`, `LICENSE`, engine identity and official network assets were not changed. Temporary synthetic networks are created outside the source tree and removed by the test scripts.
+
+Stage 18 — SAN notation utility — 16 December 2026
+- Added native `move_to_san()` matching Java `SAN.fromMove()` for piece/pawn notation, captures, en-passant, castling, promotion, ambiguity, check and checkmate.
+- Added UCI `san <uci-move>` and bare `san` legal-move listing commands.
+- Added JavaSanParityDriver.java and test-java-san.sh. Exact Java/C++ SAN matched for 138 legal moves across seven fixtures.
+- Full native host regression passed with a temporary zero-weight startup fixture; fixture removed and not packaged.
+- Full tunable parity and parallel-search regression scripts passed again.
+- PGN export, complete Pretty rendering, scoredata timeout parity, official NNUE and Android/device validation remain open.

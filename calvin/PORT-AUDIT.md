@@ -562,3 +562,31 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - Android NDK r27c/API 24 compilation, AArch64/NEON and any DotProd disassembly, DroidFish runtime and Galaxy A16 testing, and paired playing-strength validation remain outstanding.
 
 **Stage 17 decision:** the 128-entry Java-exposed tunable surface, setter semantics, full LMR table, SEE values, 256 min/max updates and 128 one-at-a-time Kiwipete depth-6 search perturbations match Java in the documented tests. The 129 declared-field versus 128 exposed-option distinction is corrected. This is not exhaustive tunable-interaction or multi-position search coverage, official-network validation, or full-port completion. Calvin remains in progress; Booot stays on hold.
+
+## Stage 18 — Standard Algebraic Notation utility — 16 December 2026
+
+### Implementation
+
+- Ported `com.kelseyde.calvin.utils.notation.SAN.fromMove()` to native `move_to_san(Board&, Move)`.
+- Preserved Java SAN behavior for piece/pawn notation, captures, en-passant, castling, promotions, source-compatible ambiguity disambiguation, check and checkmate suffixes.
+- SAN check detection applies the move temporarily, generates opponent replies when the king is checked, then restores the board using the native undo record.
+- Added UCI utility command `san <uci-move>` to convert one legal move, and bare `san` to list every legal move with its SAN string. Illegal requested moves return an informational error.
+- Added `JavaSanParityDriver.java` and `test-java-san.sh`, comparing every legal move's SAN against the original Java runtime.
+
+### Verification actually run
+
+- Java/C++ SAN differential: **138 legal moves across seven FENs matched exactly**. Fixtures cover start position, Kiwipete, en-passant, promotion, ambiguous piece moves, castling and check/mate notation.
+- `bash calvin/test-native.sh /mnt/data/stage18_work/calvin_stage18_test` with a temporary zero-weight NNUE sidecar: **PASS**. Six perft totals, Calvin 6.1.1 identity, 133 UCI options, 128 SPSA rows, go-perft, DataDebugger, accumulator, new-game TT reset, null move, repetition, Chess960, MovePicker, 107,648 magic blocker subsets, ordered Java move generation and eight-position zero-network search differential all passed. The sidecar was removed after testing.
+- `bash calvin/test-java-tunables.sh`: **PASS**; all 128 exposed tunables, 256 boundary updates, 126,990 LMR cells, six SEE values, out-of-range behavior and -1 sentinel.
+- `bash calvin/test-java-parallel.sh`: **PASS**; new-game reset, null/repetition semantics, static/incremental synthetic evaluation, Java/C++ worker result-selection and node aggregation at Threads 2/4, forced mate, four-position non-zero search and four-thread stop/restart.
+- Warning-clean GCC C++17 build with `-Wall -Wextra -Wpedantic` passed. SAN tests use a temporary deterministic zero-weight network only to satisfy executable startup; no evaluation or playing-strength conclusion follows.
+
+### Remaining gaps
+
+- Full Java `PGN.toPGN(Board)` history export is not yet implemented natively.
+- Full Java `Pretty` banner and formatted search-info output are not yet implemented; only the toggle exists.
+- `scoredata` 15-second partition-future timeout/error/progress parity remains incomplete.
+- Additional SAN coverage beyond the seven-position corpus is desirable; the Java source's disambiguation behavior is deliberately preserved, including its existing source-level behavior.
+- Official `calvin1024_8b.nnue` remains absent. Official-network parity, Android NDK r27c/API24 build, AArch64 verification, DroidFish/Galaxy A16 runtime and playing-strength comparison remain outstanding.
+
+**Stage 18 decision:** SAN conversion is implemented and exactly matched the Java runtime on the recorded 138-move corpus. PGN, Pretty, scorer lifecycle and device/network validation remain open. Calvin is not yet a full port; Booot remains on hold.

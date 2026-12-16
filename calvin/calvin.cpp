@@ -1040,6 +1040,54 @@ std::vector<Move> generate_legal(Board& b, bool capturesOnly = false) {
     return generate_legal_filtered(b, capturesOnly ? MoveGenFilter::CAPTURES_ONLY : MoveGenFilter::ALL);
 }
 
+// Port of com.kelseyde.calvin.utils.notation.SAN.fromMove(). The move must
+// be legal and not yet applied to the supplied board. Preserve Java's
+// disambiguation behavior exactly, including its source-square comparison.
+std::string move_to_san(Board& board, Move move) {
+    const int movingPiece = board.sq[move.from()];
+    if (!movingPiece) return "";
+    const int movingType = type_of(movingPiece);
+    const int capturedPiece = board.sq[move.to()];
+    if (move.castle())
+        return file_of(move.to()) > file_of(move.from()) ? "O-O" : "O-O-O";
+
+    std::string notation;
+    static constexpr char pieceCodes[] = "PNBRQK";
+    if (movingType != PAWN) notation += pieceCodes[movingType];
+
+    if (movingType != PAWN && movingType != KING) {
+        const auto legalMoves = generate_legal(board);
+        for (const Move candidate : legalMoves) {
+            if (candidate.from() == move.from() || candidate.to() != move.to()) continue;
+            if (board.sq[candidate.from()] != movingPiece) continue;
+            const int fromFile = file_of(move.from());
+            const int alternateFromFile = file_of(candidate.to()); // Java source behavior
+            const int fromRank = rank_of(move.from());
+            const int alternateFromRank = rank_of(candidate.from());
+            if (fromFile != alternateFromFile) { notation += static_cast<char>('a' + fromFile); break; }
+            if (fromRank != alternateFromRank) { notation += static_cast<char>('1' + fromRank); break; }
+        }
+    }
+
+    if (capturedPiece || move.ep()) {
+        if (movingType == PAWN) notation += static_cast<char>('a' + file_of(move.from()));
+        notation += 'x';
+    }
+    notation += sq_name(move.to());
+    if (move.promotion()) {
+        notation += '=';
+        notation += pieceCodes[move.promo_type()];
+    }
+
+    const Undo undo = board.do_move(move);
+    if (board.in_check()) {
+        const auto replies = generate_legal(board);
+        notation += replies.empty() ? '#' : '+';
+    }
+    board.undo_move(undo);
+    return notation;
+}
+
 bool piece_attacks_square(const Board& b, int from, int target) {
     int pc = b.sq[from];
     if (!pc || from == target) return false;
@@ -3171,6 +3219,19 @@ class UCIEngine {
         else if(c=="perft"&&t.size()>1){finish_search();try{run_perft_divide(std::stoi(t[1]));}catch(...){std::cout<<"info string invalid perft depth"<<std::endl;}}
         else if(c=="d"||c=="display"){finish_search();print_display();}
         else if(c=="fen"){finish_search();std::cout<<board.fen()<<std::endl;}
+        else if(c=="san"){
+            finish_search();
+            const auto legal=generate_legal(board);
+            if(t.size()>1){
+                auto it=std::find_if(legal.begin(),legal.end(),[&](Move m){return move_to_uci(m)==t[1];});
+                if(it==legal.end()) std::cout<<"info string SAN error: illegal move "<<t[1]<<std::endl;
+                else std::cout<<move_to_san(board,*it)<<std::endl;
+            } else {
+                std::cout<<"SAN_BEGIN"<<std::endl;
+                for(const Move move:legal) std::cout<<move_to_uci(move)<<" "<<move_to_san(board,move)<<std::endl;
+                std::cout<<"SAN_END"<<std::endl;
+            }
+        }
         else if(c=="threats"){finish_search();print_threats();}
         else if(c=="params"){finish_search();print_params();}
         else if(c=="verify-tunables"){finish_search();print_tunable_diagnostics();}
@@ -3208,7 +3269,7 @@ class UCIEngine {
         }
 #endif
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verify-newgame, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, verify-tunables, quit"<<std::endl;
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, san, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verify-newgame, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, verify-tunables, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;
     }
     bool verify_newgame_tt_reset(std::string& reason){

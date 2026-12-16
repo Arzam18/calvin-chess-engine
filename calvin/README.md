@@ -117,3 +117,9 @@ Run `./calvin/test-java-nonzero-search.sh` to compare final completed depth 1–
 The original Java `EngineConfig` declares 129 `Tunable` fields, but its `getTunables()` API exposes 128. `AspBetaWideningFactor` is a declared internal setting with default 135, but is not exposed as a UCI/SPSA option in Java; native UCI therefore exposes 128 tunables plus five built-in options (133 total). Earlier 134-option/129-exposed-tunable counts are superseded by this source-level audit.
 
 Run `./calvin/test-java-tunables.sh` to compare all 128 exposed definitions, SPSA rows, setter semantics, both boundaries for every tunable (256 updates), six derived SEE values and all 126,990 valid LMR table cells against the Java runtime. `./calvin/test-java-tunable-search.sh` compares 128 one-at-a-time opposite-default perturbations on Kiwipete at completed depth 6; all tested final score/node/best-move records matched Java. Both scripts use temporary synthetic network fixtures, which are not shipped. This is bounded validation, not official-network or playing-strength parity.
+
+### SAN utility (Stage 18)
+
+- `san <uci-move>` prints the Standard Algebraic Notation for one legal move in the current position.
+- `san` lists every legal move and its SAN notation.
+- `bash calvin/test-java-san.sh` compares native SAN output against the original Java `SAN.fromMove()` runtime on the checked-in test fixtures.
