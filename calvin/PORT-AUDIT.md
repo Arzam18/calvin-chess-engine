@@ -590,3 +590,37 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - Official `calvin1024_8b.nnue` remains absent. Official-network parity, Android NDK r27c/API24 build, AArch64 verification, DroidFish/Galaxy A16 runtime and playing-strength comparison remain outstanding.
 
 **Stage 18 decision:** SAN conversion is implemented and exactly matched the Java runtime on the recorded 138-move corpus. PGN, Pretty, scorer lifecycle and device/network validation remain open. Calvin is not yet a full port; Booot remains on hold.
+
+
+## Stage 19 — PGN serialization and reversible game-history tracking — 16 December 2026
+
+### Source inspection and compatibility decision
+
+- Inspected the original `src/main/java/com/kelseyde/calvin/utils/notation/PGN.java`, `Board.java`, `Move.java`, `SAN.java`, and `FEN.java`. `Board.makeMove()` writes the chronological move at `moves[ply++]`; `getMoves()` returns the entire capacity-sized array (initially 256 entries), while `getPly()` reports the played prefix.
+- The original Java `PGN.toPGN()` applies `Collections.reverse(Arrays.asList(board.getMoves()))` and then iterates the entire array. This reverses the chronological history and places the unused null slots at the front. The serializer is therefore defective for ordinary histories; no Java production/test call site in the checked source invokes it.
+- Native code implements the intended output rather than the broken array operation: actual played moves are serialized in their original order. The test oracle deliberately uses unchanged Java `Board`, `MoveGenerator` and `SAN` production code to independently construct the expected movetext. It does **not** assert that the broken Java `PGN.toPGN()` method passed.
+
+### Native implementation
+
+- Added `Board::move_history` and `Board::history_start_fen`. Start-position/FEN initialization clears the move stack and records the initial FEN.
+- Every non-null `do_move()` pushes the move; matching `undo_move()` pops it. Search, perft and SAN use the same make/unmake path, so temporary branches unwind and do not remain in the exported game. Null moves do not enter the PGN history.
+- Added `board_to_pgn(const Board&)` and UCI command `pgn`. It reconstructs the initial board, validates each recorded move against legal moves, generates SAN before applying each move, and prints the seven default tags from the Java source.
+- Non-standard initial FENs are represented using `[SetUp "1"]` and `[FEN "..."]`; black-to-move FENs preserve the starting full-move number and use `N...` on the first black move. Standard startpos output keeps the original seven-tag format and trailing movetext space.
+- Updated `help`, `README.md`, and `CHANGELOG.txt`. PGN parity is a standalone suite so the general wrapper does not incur another full Java compile.
+
+### Verification actually run
+
+- Warning-clean host compile: `g++ -std=c++17 -O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic calvin/calvin.cpp` — **PASS**.
+- `bash calvin/test-java-pgn.sh` — **PASS**; byte-exact Java Board/SAN oracle match on six fixtures: eight-ply opening (after SAN, perft and search), white and black castling, en passant, promotion, an empty start position, and a black-to-move FEN at fullmove 42.
+- `bash calvin/test-java-san.sh` — **PASS**; 138 legal moves over seven fixtures.
+- `bash calvin/test-native.sh <host-binary>` with a temporary zero-weight NNUE sidecar — **PASS**; six perft totals, Calvin 6.1.1 identity, 133 UCI options, 128 SPSA rows, `go perft`, DataDebugger, accumulator, new-game reset, null/repetition, Chess960, MovePicker, 107,648 magic subsets, 978-position/3,912-filter ordered Java movegen differential and eight-position/48-depth zero-network search mechanics differential. The synthetic net is only a startup fixture; it is not official evaluation validation.
+- `bash calvin/test-java-tunables.sh` — **PASS**; all 128 exposed tunables, 256 min/max updates, six SEE values, 126,990 LMR cells and setter semantics. `bash calvin/test-java-parallel.sh` — **PASS**; new-game reset, null/repetition, synthetic static/incremental evaluation, Java/C++ Threads=2/4 reduction checks, forced mate and four-thread stop/restart. A separate rerun of `test-java-tunable-search.sh` was stopped by its 240-second cap after 80/128 cases, so that rerun is **incomplete**; Stage 17's earlier completed standalone pass remains documented there.
+
+### Remaining limitations
+
+- The PGN test covers six deterministic sequences, not all possible game histories, Chess960 export variants, very long games, adjudicated result tags, comments or clock annotations. Result and player/event metadata remain the Java defaults (`*` / `?`).
+- The native exporter validates that the recorded line can be replayed from its saved initial FEN. It does not make the original Java `PGN.toPGN()` implementation functional; that upstream Java defect remains untouched to preserve original sources.
+- Full Pretty banner/search-info rendering, Java `scoredata` 15-second future timeout/error/progress/resume behavior, wider multi-position search parity, and arbitrary tunable interactions remain open.
+- The official `calvin1024_8b.nnue` is absent. Android NDK r27c/API24, AArch64 NEON/disassembly, DroidFish runtime, Samsung Galaxy A16 performance and paired strength validation are still outstanding.
+
+**Stage 19 decision:** native PGN export and move-history lifecycle are implemented and matched the Java Board/SAN notation oracle on the six documented fixtures. This closes the basic PGN serialization gap for the tested normal/FEN-started UCI game flows; it is not full PGN feature coverage or full-port completion. Calvin remains in progress and Booot remains on hold.

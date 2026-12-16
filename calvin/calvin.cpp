@@ -205,8 +205,13 @@ public:
     // [white king-side, white queen-side, black king-side, black queen-side]
     std::array<int,4> castle_rook_squares{{7,0,63,56}};
     std::vector<uint64_t> key_history;
+    // Committed and temporarily searched moves share this stack. Every do_move
+    // pushes one entry and every matching undo_move removes it, leaving only
+    // the UCI position's actual game line when search has unwound.
+    std::vector<Move> move_history;
+    std::string history_start_fen;
 
-    Board() { set_startpos(); }
+    Board() { move_history.reserve(MAX_PLY); set_startpos(); }
 
     void set_startpos() {
         sq.fill(0);
@@ -219,10 +224,12 @@ public:
         }
         white_to_move = true; rights = 15; castle_rook_squares={{7,0,63,56}}; ep = NO_SQ; halfmove = 0; fullmove = 1;
         refresh_key(); key_history.clear(); key_history.push_back(key);
+        move_history.clear();
+        history_start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     }
 
-    bool set_fen(const std::string& fen) {
-        std::istringstream in(fen); std::string placement, stm, cast, epsq; int hm=0, fm=1;
+    bool set_fen(const std::string& fenText) {
+        std::istringstream in(fenText); std::string placement, stm, cast, epsq; int hm=0, fm=1;
         if (!(in >> placement >> stm >> cast >> epsq)) return false;
         in >> hm >> fm;
         sq.fill(0); int r=7, f=0;
@@ -282,7 +289,9 @@ public:
             ep = square(file_of(parsedEp), white_to_move ? 5 : 2);
         }
         halfmove=std::max(0,hm); fullmove=std::max(1,fm);
-        refresh_key(); key_history.clear(); key_history.push_back(key); return true;
+        refresh_key(); key_history.clear(); key_history.push_back(key);
+        move_history.clear(); history_start_fen=fen();
+        return true;
     }
 
     std::string fen() const {
@@ -395,7 +404,9 @@ public:
         ep=NO_SQ; if(m.flag()==DOUBLE_PUSH) ep=(from+to)/2;
         if(type_of(u.moving)==PAWN||u.captured) halfmove=0; else ++halfmove;
         if(us==BLACK) ++fullmove;
-        white_to_move=!white_to_move; refresh_key(); key_history.push_back(key); return u;
+        white_to_move=!white_to_move; refresh_key(); key_history.push_back(key);
+        move_history.push_back(m);
+        return u;
     }
 
     Undo do_null() {
@@ -410,6 +421,7 @@ public:
 
     void undo_move(const Undo& u) {
         if(!u.null_move && !key_history.empty()) key_history.pop_back();
+        if(!u.null_move && !move_history.empty()) move_history.pop_back();
         white_to_move=!white_to_move;
         rights=u.rights; ep=u.ep; halfmove=u.halfmove; fullmove=u.fullmove; key=u.key;
         pawn_key=u.pawn_key; non_pawn_keys=u.non_pawn_keys; castle_rook_squares=u.castle_rook_squares;
@@ -1086,6 +1098,47 @@ std::string move_to_san(Board& board, Move move) {
     }
     board.undo_move(undo);
     return notation;
+}
+
+// Native implementation of the intended Java PGN.toPGN(Board) format. The
+// Java helper currently reverses Board.getMoves() (which is chronological and
+// includes unused null capacity), so its public implementation cannot export
+// normal games reliably. This uses the actual played-ply count and replays the
+// line from the recorded initial FEN to produce SAN in chronological order.
+std::string board_to_pgn(const Board& current) {
+    Board replay;
+    if (!replay.set_fen(current.history_start_fen.empty()
+            ? "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            : current.history_start_fen))
+        throw std::runtime_error("cannot reconstruct PGN starting position");
+
+    std::ostringstream pgn;
+    pgn << "[Event \"?\"]\n"
+        << "[Site \"?\"]\n"
+        << "[Date \"????.??.??\"]\n"
+        << "[Round \"?\"]\n"
+        << "[White \"?\"]\n"
+        << "[Black \"?\"]\n"
+        << "[Result \"*\"]\n";
+
+    constexpr const char* START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    const bool standardStart = current.history_start_fen == START_FEN;
+    if (!standardStart)
+        pgn << "[SetUp \"1\"]\n[FEN \"" << current.history_start_fen << "\"]\n";
+
+    for (size_t ply = 0; ply < current.move_history.size(); ++ply) {
+        const Move move = current.move_history[ply];
+        const auto legal = generate_legal(replay);
+        if (std::find(legal.begin(), legal.end(), move) == legal.end())
+            throw std::runtime_error("recorded game history is not legal from its starting FEN at ply "
+                                     + std::to_string(ply + 1));
+
+        if (replay.white_to_move) pgn << replay.fullmove << ". ";
+        else if (ply == 0) pgn << replay.fullmove << "... ";
+        pgn << move_to_san(replay, move) << " ";
+        replay.do_move(move);
+    }
+    return pgn.str();
 }
 
 bool piece_attacks_square(const Board& b, int from, int target) {
@@ -3219,6 +3272,11 @@ class UCIEngine {
         else if(c=="perft"&&t.size()>1){finish_search();try{run_perft_divide(std::stoi(t[1]));}catch(...){std::cout<<"info string invalid perft depth"<<std::endl;}}
         else if(c=="d"||c=="display"){finish_search();print_display();}
         else if(c=="fen"){finish_search();std::cout<<board.fen()<<std::endl;}
+        else if(c=="pgn"){
+            finish_search();
+            try { std::cout << board_to_pgn(board) << std::endl; }
+            catch(const std::exception& e) { std::cout << "info string PGN error: " << e.what() << std::endl; }
+        }
         else if(c=="san"){
             finish_search();
             const auto legal=generate_legal(board);
@@ -3269,7 +3327,7 @@ class UCIEngine {
         }
 #endif
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, san, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verify-newgame, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, verify-tunables, quit"<<std::endl;
+        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, pgn, san, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verify-newgame, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, verify-tunables, quit"<<std::endl;
         else std::cout<<"info error unknown command "<<c<<std::endl;
     }
     bool verify_newgame_tt_reset(std::string& reason){

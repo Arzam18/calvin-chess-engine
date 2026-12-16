@@ -477,3 +477,19 @@ A fresh source-level audit compared `EngineConfig` field declarations with `Engi
 - Android NDK r27c/API 24, Android AArch64/NEON/DotProd disassembly, DroidFish integration/runtime, and Samsung Galaxy A16 tests have not been run.
 
 **Stage 17 conclusion:** exact parity is established for the 128-entry exposed tunable metadata, tested setter semantics, 256 min/max updates, six SEE values, all 126,990 valid LMR cells and 128 one-at-a-time Kiwipete depth-6 search perturbations. This is bounded test-corpus evidence, not exhaustive tunable interaction coverage or official-network strength parity. Calvin is still not a completed full port.
+
+
+## Stage 19 — PGN export and history lifecycle — 16 December 2026
+
+| Check | Result |
+|---|---|
+| Warning-clean C++17 host compile (`-Wall -Wextra -Wpedantic`) | PASS |
+| Java Board/SAN PGN oracle | PASS — six exact PGN strings |
+| Fixtures | PASS — 8-ply opening after perft/search, both castling sides, en passant, promotion, empty start position, black-to-move FEN starting at fullmove 42 |
+| SAN differential rerun | PASS — 138 legal moves / seven fixtures |
+| `test-native.sh` with temporary zero-weight sidecar | PASS — six perft totals, UCI/options, diagnostics, movegen and zero-network search mechanics |
+| `test-java-tunables.sh` | PASS — 128 definitions, 256 boundary updates, derived SEE/LMR tables and setter semantics |
+| `test-java-parallel.sh` | PASS — null/repetition, synthetic evaluation, Threads=2/4 selection and aggregation, forced mate, stop/restart |
+| `test-java-tunable-search.sh` Stage 19 rerun | INCOMPLETE — stopped at 80/128 cases after 240 seconds; prior Stage 17 completed pass remains separately documented |
+
+The PGN oracle uses unchanged Java `Board`, `MoveGenerator` and `SAN` classes. It does not call `PGN.toPGN()` because the inspected source reverses the full-capacity move array, including unused null entries, and does not represent a valid chronological export for ordinary games. The native implementation produces the intended chronological format and adds `SetUp`/`FEN` tags for non-standard starting positions. No official NNUE, Android/device or playing-strength result is claimed.

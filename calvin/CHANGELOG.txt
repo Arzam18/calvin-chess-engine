@@ -97,7 +97,7 @@ Stage 8 — bitboard-based candidate generation — 15 December 2026
 - Kept Java-compatible ALL/NOISY/QUIET/CAPTURES_ONLY classification, promotion handling, en-passant, castling and deterministic Java-inspired output ordering.
 - Preserved make/unmake king-safety validation for every candidate. This is intentionally a correctness-first intermediate implementation: it does not yet reproduce Java's magic-bitboard lookup tables, explicit check-evasion masks and pin-ray fast path.
 - Fixed double-pawn-push move flags during the generator rewrite; regression testing caught and corrected the missing en-passant target state.
-- Host regression: six standard perft totals passed; MovePicker filters passed on five fixtures; accumulator mechanics, Chess960, UCI 6.1.1 identity, 134 options, 129 SPSA rows, data-debugger and go-perft checks passed using a temporary zero-weight network fixture.
+- Host regression: six standard perft totals passed; MovePicker filters passed on six fixtures; accumulator mechanics, Chess960, UCI 6.1.1 identity, 134 options, 129 SPSA rows, data-debugger and go-perft checks passed using a temporary zero-weight network fixture.
 - Differential comparison against the Stage 7 executable passed on 38 sampled legal positions. ASan/UBSan passed perft, MovePicker, accumulator and Chess960 smoke checks.
 - The official NNUE is absent. The synthetic fixture cannot establish evaluation parity; official-network parity, Java runtime differential, Android NDK build, A16 DroidFish runtime and search/strength equivalence remain unverified.
 
@@ -109,7 +109,7 @@ Stage 9 — Java magic attack tables and mask-driven legal move generation — 1
 - Translated Java's checker masks, double-check king-only path, single-check capture/push evasion masks, pinned-piece detection and pin-ray restrictions.
 - Reworked pawn, knight and sliding move generation to use destination/filter/evasion/pin bitmasks. Ordinary non-king candidates no longer require make/unmake legality tests. En-passant retains make/unmake king-safety validation; king moves and castling use attack/path checks.
 - Preserved Java-style move categories and generation grouping. Added en-passant file/rank/captured-pawn validation to prevent wraparound candidates.
-- Six standard perft counts passed; `verify-movepicker` passed on five fixtures; 800 randomized legal positions across 20 games matched the Stage 8 reference generator's legal move sets; 42 FENs from Java pin/check/pseudo-legal test sources also matched.
+- Six standard perft counts passed; `verify-movepicker` passed on six fixtures; 800 randomized legal positions across 20 games matched the Stage 8 reference generator's legal move sets; 42 FENs from Java pin/check/pseudo-legal test sources also matched.
 - The full ASan/UBSan mechanics suite passed with leak detection enabled. A temporary zero-weight network sidecar was used only to run mechanics checks and is not part of the source archive. Official NNUE parity, exact Java runtime move-order differential, Android NDK build, A16 DroidFish testing, search parity and playing-strength equivalence remain unverified.
 - Calvin remains under active porting; Stage 9 is not a full-port completion claim.
 
@@ -251,3 +251,12 @@ Stage 18 — SAN notation utility — 16 December 2026
 - Full native host regression passed with a temporary zero-weight startup fixture; fixture removed and not packaged.
 - Full tunable parity and parallel-search regression scripts passed again.
 - PGN export, complete Pretty rendering, scoredata timeout parity, official NNUE and Android/device validation remain open.
+
+
+Stage 19 — native PGN history export — 16 December 2026
+- Added board-level chronological move-history tracking. Real and temporary moves are pushed on `do_move()` and popped by `undo_move()`; null moves are not recorded. Search/perft/SAN make-unmake cycles therefore leave the committed game record unchanged.
+- Added native `board_to_pgn()` and the UCI `pgn` command. The exporter replays the recorded moves from the original start FEN, uses the Java-compatible SAN converter, emits the existing seven default tags and move-number formatting, and includes `SetUp`/`FEN` tags for non-standard initial positions.
+- Inspected the original Java `PGN.toPGN(Board)`: it reverses the full-capacity `Board.getMoves()` array rather than the played prefix, so its normal path encounters null entries and reverses chronological order. Native PGN implements the intended serializer rather than reproducing this defect.
+- Added `JavaPgnParityDriver.java` and `test-java-pgn.sh`; six fixtures (opening, castling, en passant, promotion, black-to-move FEN) matched the unchanged Java Board/SAN notation oracle byte-for-byte.
+- Updated native command and testing documentation; PGN parity remains a standalone suite to avoid making the general regression wrapper recompile the Java tree a third time.
+- Calvin remains incomplete: full Pretty rendering, scoredata timeout/error/progress parity, official NNUE validation, Android/DroidFish/Galaxy A16 runtime and comprehensive search/strength validation remain outstanding.

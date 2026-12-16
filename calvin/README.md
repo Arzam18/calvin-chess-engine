@@ -1,4 +1,4 @@
-# Calvin 6.1.1 — Native C++ Port (Stage 16 continuation)
+# Calvin 6.1.1 — Native C++ Port (Stage 19 continuation)
 
 The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java production/test source files, pom.xml and LICENSE remain at their original paths and are unchanged from the Stage 15 baseline.
 
@@ -22,7 +22,7 @@ This is a direct differential against the Java runtime for the checked-in corpus
 
 ## Current completion status
 
-The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12/16 parallel-result and lifecycle checks, Stage 13 SEE corpus, Stage 14 Java Zobrist-key differential and Stage 15 search-state corrections are complete for their documented scopes. Stage 16 corrected native `ucinewgame` and Bench shared-TT clearing to match Java, and the complete documented parallel test script passes its Threads=2/4 selection, node-aggregation and stop/restart checks. Stage 15's final completed records also match Java on seven deterministic non-zero synthetic-network positions through depth 6, including per-root-move node counts. These are bounded regression results, not proof of universal concurrent scheduling or search parity. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Broader Java `Searcher`/`ParallelSearcher` parity beyond the checked corpora and one-at-a-time tunable tests, arbitrary tunable interactions, scoredata timeout/error/progress behavior, full Pretty output, remaining SAN/PGN utilities, official NNUE validation, and Android/DroidFish/device testing remain open. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
+The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechanics corpus, Stage 12/16 parallel-result and lifecycle checks, Stage 13 SEE corpus, Stage 14 Java Zobrist-key differential and Stage 15 search-state corrections are complete for their documented scopes. Stage 16 corrected native `ucinewgame` and Bench shared-TT clearing to match Java, and the complete documented parallel test script passes its Threads=2/4 selection, node-aggregation and stop/restart checks. Stage 15's final completed records also match Java on seven deterministic non-zero synthetic-network positions through depth 6, including per-root-move node counts. These are bounded regression results, not proof of universal concurrent scheduling or search parity. Calvin is **not yet a complete feature-for-feature, algorithm-for-algorithm or strength-validated port**. Broader Java `Searcher`/`ParallelSearcher` parity beyond the checked corpora and one-at-a-time tunable tests, arbitrary tunable interactions, scoredata timeout/error/progress behavior, full Pretty output, `scoredata` timeout/error/progress parity, broader search parity, official NNUE validation, and Android/DroidFish/device testing remain open. SAN and PGN serialization now have dedicated Java-source-driven fixture tests. See [`PORT-AUDIT.md`](PORT-AUDIT.md) and [`VERIFICATION.md`](VERIFICATION.md).
 
 ## Required network
 
@@ -46,13 +46,15 @@ With the verified official network available, run:
 ./calvin/test-native.sh ./build-calvin/calvin
 ```
 
-`test-native.sh` runs native perft/UCI/utility/MovePicker/magic-table checks and invokes the Java move-generation differential when JDK 17 is available. It does not contain hard-coded NNUE output claims. The native executable itself still needs its verified embedded or sidecar network in order to start normally.
+`test-native.sh` runs native perft/UCI/utility/MovePicker/magic-table checks and invokes Java move-generation and search-mechanics differentials when JDK 17 is available. Run the standalone `test-java-pgn.sh` for PGN export parity. It does not contain hard-coded NNUE output claims. The native executable itself still needs its verified embedded or sidecar network in order to start normally.
 
-The move-generation and SEE differentials can be run without an official network; both create any required test fixture in a temporary directory:
+The move-generation, SEE, SAN and PGN differentials can be run without the official network; the SAN and PGN scripts create temporary test fixtures and remove them automatically:
 
 ```sh
 ./calvin/test-java-movegen.sh
 ./calvin/test-java-see.sh
+./calvin/test-java-san.sh
+./calvin/test-java-pgn.sh
 ```
 
 They require JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 compiler (`g++`). The parallel/evaluation diagnostics can be run separately with `./calvin/test-java-parallel.sh`.
@@ -60,9 +62,9 @@ They require JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 com
 ## Native commands
 
 - UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus the 128 tunables exposed by the original Java `EngineConfig.getTunables()` API (129 `Tunable` fields are declared; `AspBetaWideningFactor` is not exposed).
-- UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `quit`.
+- UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `pgn`, `san`, `quit`.
 - Search: `depth`, `movetime`, `nodes`, `wtime`/`btime`, `winc`/`binc`, `infinite`, `ponder`, `searchmoves`, and `go perft <depth>`.
-- Diagnostics/utilities: `perft`, `fen`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verify-newgame`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`, `verify-tunables`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
+- Diagnostics/utilities: `perft`, `fen`, `pgn`, `san`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verify-newgame`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`, `verify-tunables`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
 - Offline data filter: `calvin data-debugger <input-file> <output-file>`.
 
 `scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like the Java implementation. The `pretty` command/option currently preserves the toggle interface; the full Java ANSI console presentation remains outstanding.
@@ -123,3 +125,14 @@ Run `./calvin/test-java-tunables.sh` to compare all 128 exposed definitions, SPS
 - `san <uci-move>` prints the Standard Algebraic Notation for one legal move in the current position.
 - `san` lists every legal move and its SAN notation.
 - `bash calvin/test-java-san.sh` compares native SAN output against the original Java `SAN.fromMove()` runtime on the checked-in test fixtures.
+
+
+## Stage 19 — PGN move-history export
+
+The native board now records a move-history stack alongside the position-key history. A legal `do_move()` pushes one move and the matching `undo_move()` removes it; null moves are excluded. This means temporary SAN calculations, perft, and search branches unwind without contaminating the committed UCI game line. `position startpos ... moves` and `position fen ... moves` build the history used by the `pgn` UCI command.
+
+`pgn` replays the recorded line from its original FEN and writes Java-compatible default tags and SAN movetext in chronological order. Non-standard initial positions additionally receive PGN `SetUp` and `FEN` tags. Move numbers use the starting FEN's full-move number and side to move.
+
+**Important source defect:** the original `PGN.toPGN(Board)` reverses `Arrays.asList(board.getMoves())`, even though `Board.getMoves()` is a chronological, capacity-sized array whose unused slots are null. The resulting implementation does not correctly serialize an ordinary game. The native exporter implements the intended format using `Board.getPly()`-equivalent actual history length and chronological SAN. The Java parity driver therefore uses the unchanged Java `Board`, `MoveGenerator`, and `SAN` classes as the notation oracle; it does not claim the defective `PGN.toPGN()` method itself passed.
+
+`test-java-pgn.sh` passed six fixtures: an eight-ply opening exported after SAN, perft and a depth-3 search, standard white/black castling, en passant, promotion, an empty start position, and a custom FEN starting with Black to move at move 42. All native PGN output matched the Java Board/SAN oracle byte-for-byte, including tags, move numbering, whitespace and SAN. See `PORT-AUDIT.md` for the exact scope and limitations.
