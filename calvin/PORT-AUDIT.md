@@ -624,3 +624,32 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - The official `calvin1024_8b.nnue` is absent. Android NDK r27c/API24, AArch64 NEON/disassembly, DroidFish runtime, Samsung Galaxy A16 performance and paired strength validation are still outstanding.
 
 **Stage 19 decision:** native PGN export and move-history lifecycle are implemented and matched the Java Board/SAN notation oracle on the six documented fixtures. This closes the basic PGN serialization gap for the tested normal/FEN-started UCI game flows; it is not full PGN feature coverage or full-port completion. Calvin remains in progress and Booot remains on hold.
+
+
+## Stage 20 — Java Pretty console output — 16 December 2026
+
+### Implementation
+
+- Ported the original `com.kelseyde.calvin.uci.Pretty.BANNER` and `printEngineInfo()` output, including its leading/trailing blank lines, colored engine metadata, source URL and highlighted `help` instruction.
+- Ported `Pretty.writeSearchInfo()` exactly: depth and seldepth colors/widths; signed two-decimal centipawn output or mate-distance notation; time, abbreviated node count, abbreviated NPS, hash percentage; PV spacing and italic ANSI delimiters. Source-specific score padding (where the sign is outside the width calculation) is preserved.
+- Native startup now detects whether stdin and stdout are terminals and enables Pretty mode for interactive console sessions. Like Java `handleUCI()`, the `uci` command disables Pretty mode after advertising the option. The setoption and `pretty` toggle paths update the shared output flag read by the searcher.
+- Matched Java's integer NPS calculation order (`nodes / milliseconds`, then multiply by 1000) in both Pretty and regular UCI search-info formatting.
+- Added native diagnostic `verify-pretty` and Java oracle `JavaPrettyParityDriver.java`; added `test-java-pretty.sh`. The Java source tree and original `Pretty.java` remain unchanged.
+
+### Verification actually run
+
+- Warning-clean host build: `g++ -std=c++17 -O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic calvin/calvin.cpp` — **PASS**.
+- `bash calvin/test-java-pretty.sh` — **PASS**; exact match for the banner and complete engine-info block, plus five search-info fixtures covering positive/negative/zero scores, both mate signs, empty/non-empty PVs, and width/hashfull formatting.
+- Real native UCI search with `Pretty` enabled: `go depth 4` emitted three completed ANSI rows (depths 1–3) plus `bestmove`, with no `info depth` rows. A separate sequence enabled Pretty then sent `uci`; the subsequent search returned ordinary `info depth` rows, confirming the Java-compatible reset.
+- `bash calvin/test-native.sh /mnt/data/stage20_work/calvin_stage20_test` — **PASS** with a temporary zero-weight startup sidecar. Six perft values, identity/options, 128 SPSA parameters, DataDebugger, accumulator, new-game reset, null/repetition, Chess960, MovePicker, 107,648 magic blocker subsets, 978-position / 3,912-filter ordered movegen, and eight-position / 48-depth zero-network search-mechanics comparison passed. This synthetic sidecar validates mechanics only, not evaluation or strength.
+- `bash calvin/test-java-pgn.sh` — **PASS**, six exact fixtures. `bash calvin/test-java-san.sh` — **PASS**, 138 legal moves across seven fixtures.
+- ASan/UBSan native build and smoke test including SAN, PGN export/history, perft and Pretty diagnostics — **PASS**, no sanitizer diagnostics.
+- An attempted parallel batch of additional regression reruns exceeded the execution limit. The interrupted reruns are not claimed as passes; Stage 20's documented successful native/Pretty/PGN/SAN runs were completed separately.
+
+### Remaining limitations
+
+- `TrainingDataScorer.logDatascoreInfo()` and `logProgress()` have separate Pretty-mode summaries; their colored formatting and progress/ETA calculations are not yet ported. The native `scoredata` workers also still join rather than implementing Java's 15-second per-future timeout and associated failure propagation.
+- Native Pretty mode has been checked against the original Java formatter on deterministic fixtures, but automatic terminal detection/console rendering has not been exercised on Android.
+- The official `calvin1024_8b.nnue` is absent. No official-network evaluation or incremental parity, Android NDK r27c/API24 build, AArch64 instruction verification, DroidFish runtime, Samsung Galaxy A16 performance or paired strength result is claimed. Wider Java search/SMP parity and arbitrary tunable interactions remain open.
+
+**Stage 20 decision:** the Java startup banner, engine-information block and iterative search-info Pretty renderer are implemented and matched exactly on the documented fixtures. This closes that console-rendering slice, not the scorer's Pretty output or the full port. Calvin remains in progress; Booot stays on hold.

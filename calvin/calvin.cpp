@@ -32,6 +32,12 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(_WIN32)
+  #include <io.h>
+#else
+  #include <unistd.h>
+#endif
+
 #if defined(__aarch64__) || defined(__ARM_NEON)
   #include <arm_neon.h>
   #define CALVIN_NEON 1
@@ -49,6 +55,7 @@ extern const unsigned char calvin_net_end[];
 namespace calvin {
 
 std::atomic<bool> UCI_OUTPUT_ENABLED{true};
+std::atomic<bool> UCI_PRETTY_ENABLED{false};
 int tunable_value(const char* name,int fallback);
 int see_value(int type);
 static int lmr_table_reduction(bool capture, int depth, int moveCount);
@@ -2694,7 +2701,121 @@ public:
     }
 
     static std::mutex& output_mutex(){static std::mutex m;return m;}
-    void print_info(const SearchInfo& i){if(!UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed))return;std::lock_guard<std::mutex> lock(output_mutex());std::cout<<"info depth "<<i.depth<<" seldepth "<<i.seldepth<<" score ";if(score_is_mate(i.score)){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}else std::cout<<"cp "<<i.score;std::cout<<" nodes "<<i.nodes<<" nps "<<(i.time>0?i.nodes*1000/i.time:0)<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";for(Move m:i.pv)std::cout<<' '<<move_to_uci(m);std::cout<<std::endl;}
+
+    static std::string ansi_pad(std::string value, size_t width) {
+        if (value.size() < width) value.insert(0, width - value.size(), ' ');
+        return value;
+    }
+
+    static std::string pretty_search_line(int depth, int seldepth, int score,
+                                          int64_t time, uint64_t nodes, uint64_t nps,
+                                          float hashfull, const std::vector<Move>& pv) {
+        constexpr const char* RED="\x1b[31m";
+        constexpr const char* GREEN="\x1b[32m";
+        constexpr const char* BLUE="\x1b[34m";
+        constexpr const char* GRAY="\x1b[90m";
+        constexpr const char* ITALIC_ON="\x1b[3m";
+        constexpr const char* ITALIC_OFF="\x1b[23m";
+        constexpr const char* RESET="\x1b[0m";
+
+        std::ostringstream depthText, seldepthText, scoreText, timeText, nodesText, hashText;
+        depthText << depth;
+        seldepthText << seldepth;
+        std::string formattedScore;
+        if (score_is_mate(score)) {
+            int moves = std::max((MATE - std::abs(score)) / 2, 1);
+            if (score < 0) moves = -moves;
+            scoreText << 'M' << moves;
+            formattedScore = ansi_pad(scoreText.str(), 7);
+        } else {
+            const float scoreFloat = static_cast<float>(score) / 100.0f;
+            scoreText.imbue(std::locale::classic());
+            scoreText << std::fixed << std::setprecision(2) << scoreFloat;
+            const std::string number = scoreText.str();
+            const size_t padding = number.size() < 7 ? 7 - number.size() : 0;
+            formattedScore = std::string(padding, ' ') + (scoreFloat >= 0.0f ? "+" : " ") + number;
+        }
+        timeText << time << "ms";
+        const uint64_t knodes = nodes / 1000;
+        nodesText << knodes << "kn";
+        const uint64_t knps = nps / 1000;
+        hashText.imbue(std::locale::classic());
+        hashText << std::fixed << std::setprecision(1) << (hashfull / 10.0f);
+
+        const char* scoreColour = score > 0 ? GREEN : (score < 0 ? RED : "");
+        std::ostringstream out;
+        out << ' ' << BLUE << ansi_pad(depthText.str(), 3) << RESET
+            << "  " << GRAY << ansi_pad(seldepthText.str(), 3) << RESET
+            << "  " << scoreColour << formattedScore << RESET
+            << "  " << GRAY << ansi_pad(timeText.str(), 10) << RESET
+            << "  " << GRAY << ansi_pad(nodesText.str(), 12) << RESET
+            << "  " << GRAY << ansi_pad(std::to_string(knps), 8) << "kn/s" << RESET
+            << "   " << GRAY << ansi_pad(hashText.str(), 5) << "%" << RESET
+            << "   " << ITALIC_ON;
+        for (size_t i = 0; i < pv.size(); ++i) {
+            if (i) out << "  ";
+            out << move_to_uci(pv[i]);
+        }
+        out << ITALIC_OFF;
+        return out.str();
+    }
+
+    static std::string pretty_banner() {
+        constexpr const char* CYAN="\x1b[36m";
+        constexpr const char* YELLOW="\x1b[33m";
+        constexpr const char* RED="\x1b[31m";
+        constexpr const char* RESET="\x1b[0m";
+        const std::string dots="...............................................";
+        std::ostringstream out;
+        out << "        " << CYAN << dots << "\n"
+            << "       " << dots << "\n"
+            << "      " << dots << "\n"
+            << "     " << dots << "\n"
+            << "    ............" << RESET << " Calvin, " << RED << "**************" << CYAN << "............\n"
+            << "   ............" << YELLOW << "****** " << RESET << "a chess engine. " << CYAN << "............\n"
+            << "  " << dots << "\n"
+            << " " << dots << "\n"
+            << dots << RESET << "\n";
+        return out.str();
+    }
+
+    static bool standard_streams_are_terminal() {
+#if defined(_WIN32)
+        return _isatty(_fileno(stdin)) != 0 && _isatty(_fileno(stdout)) != 0;
+#else
+        return isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0;
+#endif
+    }
+
+    static void print_engine_info(bool pretty) {
+        if (pretty) {
+            std::cout << "\n" << pretty_banner() << "\n"
+                      << "\x1b[31mEngine\x1b[0m: Calvin 6.1.1\n"
+                      << "\x1b[31mAuthor\x1b[0m: Dan Kelsey\n"
+                      << "\x1b[31mSource\x1b[0m: https://github.com/kelseyde/calvin-chess-engine\n\n"
+                      << "type \x1b[33m'help'\x1b[0m for a list of commands\n\n";
+        } else {
+            std::cout << "Calvin by Dan Kelsey" << std::endl;
+        }
+    }
+
+    void print_info(const SearchInfo& i){
+        if(!UCI_OUTPUT_ENABLED.load(std::memory_order_relaxed)) return;
+        std::lock_guard<std::mutex> lock(output_mutex());
+        const uint64_t nps = i.time > 0 ? (i.nodes / static_cast<uint64_t>(i.time)) * 1000 : 0;
+        if (UCI_PRETTY_ENABLED.load(std::memory_order_relaxed)) {
+            std::cout << pretty_search_line(i.depth, i.seldepth, i.score, i.time,
+                                            i.nodes, nps, static_cast<float>(tt.fill_permille()), i.pv)
+                      << std::endl;
+            return;
+        }
+        std::cout << "info depth " << i.depth << " seldepth " << i.seldepth << " score ";
+        if(score_is_mate(i.score)){int mate=(i.score>0?1:-1)*((MATE-std::abs(i.score)+1)/2);std::cout<<"mate "<<mate;}
+        else std::cout<<"cp "<<i.score;
+        std::cout<<" nodes "<<i.nodes<<" nps "<<nps<<" time "<<i.time<<" hashfull "<<tt.fill_permille()<<" pv";
+        for(Move m:i.pv) std::cout<<' '<<move_to_uci(m);
+        std::cout<<std::endl;
+    }
 };
 
 std::mutex& output_mutex() { static std::mutex m; return m; }
@@ -3207,7 +3328,7 @@ class UCIEngine {
         else if(normalized=="threads"){try{int n=std::stoi(value);if(n<1||n>512){std::cout<<"info string thread count out of range"<<std::endl;return;}threads=n;rebuild_searchers();std::cout<<"info string Threads "<<threads<<std::endl;}catch(...){}}
         else if(normalized=="uci_chess960"){UCI_CHESS960=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string UCI_Chess960 "<<(UCI_CHESS960?"true":"false")<<std::endl;}
         else if(normalized=="ponder"){ponderEnabled=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string Ponder "<<(ponderEnabled?"true":"false")<<std::endl;}
-        else if(normalized=="pretty"){prettyEnabled=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
+        else if(normalized=="pretty"){prettyEnabled=(lower_ascii(value)=="true"||value=="1");UCI_PRETTY_ENABLED.store(prettyEnabled,std::memory_order_relaxed);std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
         else if(auto* tunable=find_tunable(name)){
             try{
                 size_t parsed=0;
@@ -3260,7 +3381,7 @@ class UCIEngine {
     }
 
     void command(const std::string& line){auto t=split(line);if(t.empty())return;const std::string& c=t[0];
-        if(c=="uci"){std::cout<<"id name Calvin 6.1.1"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;std::cout<<"uciok"<<std::endl;}
+        if(c=="uci"){std::cout<<"id name Calvin 6.1.1"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;UCI_PRETTY_ENABLED.store(false,std::memory_order_relaxed);std::cout<<"uciok"<<std::endl;}
         else if(c=="isready")std::cout<<"readyok"<<std::endl;
         else if(c=="ucinewgame"){reset_new_game();}
         else if(c=="position")set_position(t);
@@ -3294,7 +3415,28 @@ class UCIEngine {
         else if(c=="params"){finish_search();print_params();}
         else if(c=="verify-tunables"){finish_search();print_tunable_diagnostics();}
         else if(c=="hashfull"){finish_search();std::cout<<std::fixed<<std::setprecision(1)<<tt.fill_permille()/10.0<<std::endl;} 
-        else if(c=="pretty"){prettyEnabled=!prettyEnabled;std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
+        else if(c=="pretty"){prettyEnabled=!prettyEnabled;UCI_PRETTY_ENABLED.store(prettyEnabled,std::memory_order_relaxed);std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
+        else if(c=="verify-pretty"){
+            finish_search();
+            const std::vector<Move> pv1={Move(12,28),Move(52,36),Move(6,21)};
+            const std::vector<Move> pv2={Move(11,27),Move(51,35)};
+            const std::vector<Move> emptyPv{};
+            std::cout<<Searcher::pretty_search_line(12,20,123,9876,1234567,654321,123.4f,pv1)<<std::endl;
+            std::cout<<Searcher::pretty_search_line(3,7,-45,8,999,9999,1000.0f,pv2)<<std::endl;
+            std::cout<<Searcher::pretty_search_line(1,1,0,0,0,0,0.0f,emptyPv)<<std::endl;
+            std::cout<<Searcher::pretty_search_line(18,27,MATE-7,15000,987654321,123456789,999.9f,pv1)<<std::endl;
+            std::cout<<Searcher::pretty_search_line(18,30,-(MATE-9),150001,1000000000,999999999,0.1f,pv2)<<std::endl;
+        }
+        else if(c=="verify-pretty-banner"){
+            finish_search();
+            std::cout<<"PRETTY_BANNER_BEGIN"<<std::endl<<Searcher::pretty_banner()<<"PRETTY_BANNER_END"<<std::endl;
+        }
+        else if(c=="verify-pretty-engine-info"){
+            finish_search();
+            std::cout<<"PRETTY_ENGINE_INFO_BEGIN"<<std::endl;
+            Searcher::print_engine_info(true);
+            std::cout<<"PRETTY_ENGINE_INFO_END"<<std::endl;
+        }
         else if(c=="bench"){finish_search();run_bench_once(true);}
         else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<evaluate(board,a)<<std::endl;}
         else if(c=="verify-newgame"){std::string reason;bool ok=verify_newgame_tt_reset(reason);std::cout<<"info string new-game TT reset verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
@@ -3353,7 +3495,12 @@ class UCIEngine {
         return true;
     }
 public:
-    UCIEngine() { tt.resize(hashMb); rebuild_searchers(); }
+    UCIEngine() : prettyEnabled(Searcher::standard_streams_are_terminal()) {
+        UCI_PRETTY_ENABLED.store(prettyEnabled,std::memory_order_relaxed);
+        tt.resize(hashMb);
+        rebuild_searchers();
+        Searcher::print_engine_info(prettyEnabled);
+    }
     void run_bench_once(bool printResult){
         finish_search();
         if(threads!=1){threads=1;rebuild_searchers();}
