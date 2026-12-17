@@ -1,4 +1,4 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 23 current)
+# Calvin 6.1.1 — Native Port Audit (Stage 26 current)
 
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
@@ -789,3 +789,24 @@ This stage establishes FEN parser accept/reject parity for the documented 162-po
 ### Limits and completion decision
 
 This closes the identified Java `FEN.fromBoard()` behavior for the public UCI `fen` command on the 9 documented fixtures. It does not establish exhaustive serialization parity across every board state or all Chess960 edge cases. Search/parallel-search parity, official NNUE validation, Android/AArch64, DroidFish/Galaxy A16 and playing-strength validation remain open. Calvin remains incomplete; Booot remains on hold.
+
+
+## Stage 26 — Java Perft utility output parity — 17 December 2026
+
+### Source findings and corrections
+
+- Re-inspected the unchanged `utils/Perft.java` and `Engine.go()` call path. Java `go perft` emits a root divide only when depth is greater than one; at depth one it emits only `Nodes searched: <legal-root-move-count>`.
+- Java root divide rows are sorted lexicographically by `Move.toUCI()`. Native already sorted rows, but incorrectly emitted one row per root move at depth one.
+- Removed the native hard cap at depth 10. Java's `GoCommand.isPerft()` accepts any positive parsed integer; the native UCI perft path now does not silently clamp larger positive depths. Non-positive depths are rejected by the native perft helper.
+- Added `JavaPerftParityDriver.java` and `test-java-perft.sh`; integrated the differential into `test-native.sh`. The test uses a temporary zero-weight NNUE fixture solely because Java UCI output initialization constructs the searcher; perft itself does not invoke evaluation.
+
+### Verification actually run
+
+- `bash calvin/test-java-perft.sh` — **PASS**; exact Java/native output on 15 cases: five positions (start, Kiwipete, en-passant endgame, promotion/castling, Chess960 rook-origin castling) at depths 1, 2 and 3.
+- Depth-one output was verified to contain only the total line; depths two and three matched every sorted root-move divide row and total byte-for-byte.
+- Known totals include start position depth 3 = 8,902; Kiwipete depth 3 = 97,862; en-passant endgame depth 3 = 2,812; promotion/castling depth 3 = 9,467.
+- C++17 build completed with `-Wall -Wextra -Wpedantic`; no C++ warnings. Java emitted only the expected incubator-module notices.
+
+### Limits and completion decision
+
+This closes the tested `go perft` output and root-divide behavior. The 15-case corpus is not exhaustive and does not establish all perft-depth performance characteristics. Search/parallel-search parity, official NNUE validation, Android/AArch64 build and device testing remain open. Calvin is not yet a complete port; Booot remains on hold.

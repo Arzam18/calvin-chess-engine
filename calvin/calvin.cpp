@@ -3295,11 +3295,23 @@ class UCIEngine {
     }
     int parse_int(const std::vector<std::string>& t,size_t& i,int fallback=0){if(i+1<t.size()){try{return std::stoi(t[++i]);}catch(...){}}return fallback;}
     void run_perft_divide(int depth){
-        depth=std::clamp(depth,1,10);
+        if(depth<1)throw std::invalid_argument("perft depth must be positive");
         auto moves=generate_legal(board);
-        std::sort(moves.begin(),moves.end(),[](Move a,Move b){return move_to_uci(a)<move_to_uci(b);});
         uint64_t total=0;
-        for(Move m:moves){Undo undo=board.do_move(m);uint64_t count=depth==1?generate_legal(board).size():perft(board,depth-1);board.undo_move(undo);total+=count;std::cout<<move_to_uci(m)<<": "<<count<<std::endl;}
+        if(depth==1){
+            // Java Perft.perft(board, 1) returns the legal root-move count
+            // without populating nodesPerMove, so it emits no divide rows.
+            total=moves.size();
+        }else{
+            std::sort(moves.begin(),moves.end(),[](Move a,Move b){return move_to_uci(a)<move_to_uci(b);});
+            for(Move m:moves){
+                Undo undo=board.do_move(m);
+                const uint64_t count=perft(board,depth-1);
+                board.undo_move(undo);
+                total+=count;
+                std::cout<<move_to_uci(m)<<": "<<count<<std::endl;
+            }
+        }
         std::cout<<"Nodes searched: "<<total<<std::endl;
     }
     void go(const std::vector<std::string>& t) {

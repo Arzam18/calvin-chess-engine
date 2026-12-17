@@ -161,3 +161,8 @@ Native FEN parsing now follows the original Java parser's validation behavior fo
 ## Stage 25 — Java FEN round-trip output
 
 The native UCI `fen` command now matches the unchanged Java `FEN.fromBoard()` conversion for the tested cases. In particular, its full-move field follows the number of moves made since the current Board was created, and its en-passant target rank is derived from side-to-move exactly as Java does. Internal `Board::fen()` remains unchanged so the starting FEN retained for PGN history is preserved. Run `./calvin/test-java-fen-roundtrip.sh` for the 9-case Java/native differential; the existing parser-acceptance suite remains `./calvin/test-java-fen.sh`. This is bounded output parity, not exhaustive FEN serialization proof.
+
+
+### Stage 26 Perft compatibility
+
+The native `go perft` output now follows Java's `Perft` utility on the checked-in differential corpus: depth one emits only the total, deeper runs emit UCI-sorted root divide rows, and positive depths are not silently capped at ten. Run `bash calvin/test-java-perft.sh` for the Java/native check.

@@ -1,4 +1,4 @@
-# Calvin Native Port — Verification Record (Stage 23 current; prior stages retained)
+# Calvin Native Port — Verification Record (Stage 26 current; prior stages retained)
 
 **Date:** 14 December 2026  
 **Input:** `calvin-chess-engine-main (1).zip` (Calvin 6.2.0-SNAPSHOT)  
@@ -570,3 +570,13 @@ The result is limited to Java FEN parser acceptance parity for the checked corpu
 | C++ differential adapter warning flags | PASS — `-Wall -Wextra -Wpedantic` |
 
 The new tests establish bounded FEN.fromBoard output compatibility, not exhaustive serialization parity, official-network parity, complete search parity or Android/device strength. `test-native.sh` was updated to include the new FEN round-trip differential when a JDK is available; it was not run end-to-end because the official NNUE sidecar is absent.
+
+
+## Stage 26 — Perft output differential
+
+- `test-java-perft.sh`: **PASS**, 15 exact Java/native output comparisons across five positions at depths 1–3.
+- Depth-one output contains only `Nodes searched`; depth-two/three output matches Java's lexicographically sorted UCI root divide and total.
+- Native C++17 warning-enabled compile passed.
+- Temporary all-zero network fixtures were used only to initialize Java/native UCI engines for the test and were deleted with the temporary directory. No NNUE evaluation or strength claim is implied.
+
+Stage 26 closes only the tested Perft utility output behavior. Search parity, official NNUE validation, Android/AArch64 and device validation remain outstanding.

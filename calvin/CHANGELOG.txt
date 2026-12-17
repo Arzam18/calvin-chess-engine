@@ -313,3 +313,7 @@ Stage 25 — Java FEN.fromBoard() UCI output parity
 - Matched Java's side-to-move-derived en-passant target rank in UCI FEN output.
 - Kept internal Board::fen() unchanged to preserve the original root FEN used by PGN history.
 - Added a 9-fixture Java/native round-trip differential and integrated it into test-native.sh.
+
+Stage 26 — Perft compatibility
+- Matched Java's depth-one output (total only), sorted root divide output for deeper runs, and removed the silent depth-10 clamp.
+- Added a 15-case Java/native Perft differential across five standard/variant positions and depths 1–3.
