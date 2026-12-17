@@ -691,3 +691,21 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - Official `calvin1024_8b.nnue` is absent. No official-network evaluation, Android NDK r27c/API24 build, AArch64 disassembly, DroidFish/Galaxy A16 runtime, or playing-strength equivalence is claimed.
 
 **Stage 21 decision:** the native scorer now implements the Java 15-second per-future timeout contract, cancellation/join behavior, partition/batch error propagation, standard/Pretty start summaries and progress/ETA output for the tested cases. This closes the previously listed basic scoredata timeout/error/Pretty-progress implementation gap, but broader resume/time-based differential coverage remains. Calvin is still in progress; Booot remains on hold.
+
+## Stage 22 — Java Bench timing and aggregate NPS parity — 17 December 2026
+
+### Source finding and correction
+
+- Re-inspected `src/main/java/com/kelseyde/calvin/utils/Bench.java` and the native `run_bench_once()` path.
+- The native implementation already carried the exact 50-FEN corpus, depth-10 target, one-thread setting, per-position `clearHistory()` equivalent, and three-pass startup policy. The corpus is now guarded by an automated exact-order comparison against the Java source.
+- Found two measurable timing differences: native previously timed the entire loop (including FEN setup, history clearing and TT aging), while Java accumulates only the duration of each `Search.search()` call; native also multiplied before integer division, while Java calculates `(nodes / time) * 1000`.
+- Native now accumulates the per-search millisecond durations only and preserves Java's integer division order for aggregate NPS. The UCI `bench` command remains a single pass; command-line `bench` retains two discarded warm-up passes and reports the third.
+
+### Verification actually run
+
+- `bash calvin/test-java-bench.sh` — **PASS**; exact 50-FEN corpus match and source-contract checks for depth 10, one thread, history clearing, three-pass startup, search-only timing and integer NPS order.
+- Warning-clean C++17 host build with `-Wall -Wextra -Wpedantic` — **PASS**.
+- A real 50-position depth-10 run was **not** performed. The source archive does not contain the official `calvin1024_8b.nnue`; a zero-weight fixture would produce meaningless benchmark NPS and is not used for a performance claim.
+- Original Java source, Maven build files, license and engine identity were not changed.
+
+**Stage 22 decision:** the identified Bench timing and aggregate-NPS semantic differences are corrected and guarded by a source-driven regression. Runtime performance remains unverified until the official network is supplied. This stage does not close the wider search-parity, official-network, Android or device-validation gaps.

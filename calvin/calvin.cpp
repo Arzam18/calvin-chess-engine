@@ -3595,7 +3595,8 @@ public:
         finish_search();
         if(threads!=1){threads=1;rebuild_searchers();}
         const bool previous=UCI_OUTPUT_ENABLED.exchange(false,std::memory_order_relaxed);
-        const auto started=std::chrono::steady_clock::now();uint64_t totalNodes=0;
+        uint64_t totalNodes=0;
+        uint64_t totalSearchTimeMs=0;
         for(const char* fen:CALVIN_BENCH_FENS){
             if(!board.set_fen(fen)){UCI_OUTPUT_ENABLED.store(previous,std::memory_order_relaxed);throw std::runtime_error("invalid built-in Bench FEN");}
             // Java Bench calls Search.clearHistory() before every FEN. With
@@ -3603,15 +3604,24 @@ public:
             clear_parallel_history();
             *threadBoards[0]=board;stop.store(false,std::memory_order_relaxed);
             SearchLimits limits;limits.depth=10;
-            const auto result=searchers[0]->run(limits,true,std::chrono::steady_clock::now());
+            // Java measures only Search.search(), not FEN setup, history
+            // clearing, TT aging, or its post-search System.gc() call.
+            const auto searchStarted=std::chrono::steady_clock::now();
+            const auto result=searchers[0]->run(limits,true,searchStarted);
+            const auto searchElapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()-searchStarted).count();
             totalNodes+=result.nodes;
+            if(searchElapsed>0)totalSearchTimeMs+=static_cast<uint64_t>(searchElapsed);
             // Java ParallelSearcher.search() advances TT age once after each
             // completed search; the following Bench position clears it again.
             tt.new_search();
         }
-        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
         UCI_OUTPUT_ENABLED.store(previous,std::memory_order_relaxed);
-        if(printResult){const uint64_t nps=elapsed>0?totalNodes*1000/static_cast<uint64_t>(elapsed):0;std::cout<<totalNodes<<" nodes "<<nps<<" nps"<<std::endl;}
+        if(printResult){
+            // Preserve Java's integer operation order: (nodes / millis) * 1000.
+            const uint64_t nps=totalSearchTimeMs>0?(totalNodes/totalSearchTimeMs)*1000:0;
+            std::cout<<totalNodes<<" nodes "<<nps<<" nps"<<std::endl;
+        }
     }
     void loop(){std::string line;while(!quit&&std::getline(std::cin,line)){command(line);}finish_search();}
 };

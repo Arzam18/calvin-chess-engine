@@ -280,3 +280,10 @@ Stage 21 — TrainingDataScorer timeout, error and progress parity — 17 Decemb
 - Added `test-scoredata.sh` for a full 10,000-row batch, Pretty output/progress, malformed-row failure, and deterministic test-only timeout cancellation. Production timeout remains 15 seconds.
 - Warning-clean host build, native regression, Pretty, PGN and SAN tests passed. The Java parallel test exceeded the 300-second limit and is not claimed as a fresh pass.
 - A true 15-second timeout event, multi-batch resume/ETA differential, official NNUE, Android/AArch64, DroidFish/device and playing-strength validation remain outstanding.
+
+Stage 22 — Java Bench timing and aggregate NPS parity — 17 December 2026
+- Corrected native Bench timing to accumulate only each completed search duration, excluding FEN parsing, history clearing, board setup and TT aging, matching Java Bench's per-search `Instant` measurements.
+- Corrected aggregate NPS integer operation order to `(nodes / totalSearchTimeMs) * 1000`, matching Java's integer division before multiplication.
+- Preserved the exact 50-position FEN corpus, depth 10, one-thread execution, per-position history reset and three-pass command-line warm-up/discard behavior.
+- Added `test-java-bench.sh` to compare all 50 Java/native FENs and assert the source-derived depth, thread, reset, warm-up, timing and NPS contracts.
+- Static/source differential and warning-clean C++17 build passed. A real 50-position depth-10 benchmark run was not performed because the official NNUE is absent; no performance or strength result is claimed.

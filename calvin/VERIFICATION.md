@@ -510,3 +510,17 @@ The PGN oracle uses unchanged Java `Board`, `MoveGenerator` and `SAN` classes. I
 | `test-java-parallel.sh` | INCOMPLETE — exceeded the 300-second execution limit; not counted as a pass |
 
 The scoredata full-batch test used the temporary zero-weight network only to initialize the engine and exercise mechanics; it does not establish official evaluation or strength parity. The timeout test compiles a separate test binary with a negative timeout to guarantee entry into the timeout branch. Production uses the default 15-second timeout; an actual 15-second overrun has not been triggered. Resume-offset and long-duration Java/native ETA differential testing remain outstanding. Peak RSS was approximately 1.38 GB for 20 workers with 64 MB hash tables each. Original Java source, Maven build files and license remain unchanged.
+
+## Stage 22 — Java Bench timing/NPS verification — 17 December 2026
+
+| Check | Result |
+|---|---|
+| `test-java-bench.sh` | PASS — exact 50-FEN order and source-contract checks |
+| Depth / thread / history behavior | PASS — depth 10, one thread, per-FEN history clear verified against Java source |
+| Startup warm-up policy | PASS — two discarded passes followed by reported third pass |
+| Timing window | PASS — native accumulation now measures only each search call, like Java |
+| Aggregate NPS integer order | PASS — `(nodes / time) * 1000`, matching Java |
+| Warning-clean C++17 build | PASS — `-Wall -Wextra -Wpedantic` |
+| Real depth-10 benchmark run | NOT RUN — official NNUE absent; synthetic-network NPS would not be meaningful |
+
+No benchmark speed, evaluation parity or playing-strength conclusion is drawn from the source/static test.
