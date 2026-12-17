@@ -1,9 +1,9 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 16 current)
+# Calvin 6.1.1 — Native Port Audit (Stage 23 current)
 
 **Audit date:** 15 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
 **Native source layout:** flat `calvin/` directory; original Java project retained unchanged.  
-**Current milestone:** Stage 16; in addition to the Stage 15 search corrections, native `ucinewgame` now clears the shared transposition table and worker histories, and the native Bench loop clears shared search state before each FEN like Java `Bench`. A dedicated diagnostic exercises the actual new-game reset path. The complete parallel test suite passes its documented Java/C++ Threads=2/4 selection and node-aggregation checks, forced-mate check, and four-thread stop/restart check. The seven-position deterministic non-zero single-thread search corpus also matches final depth records and per-root-move node counts. These are bounded host-test results, not proof of universal parallel scheduling equivalence, official-network parity or playing-strength equivalence.
+**Current milestone:** Stage 23. Stages 21–22 added scorer timeout/progress parity and Bench timing parity; Stage 23 now aligns the standalone `DataDebugger` filter with the original Java parsing, filtering, append and batch-flush behavior. The new Stage 23 tests pass on the host. These bounded checks do not establish universal search/parallel equivalence, official-network parity or playing-strength equivalence.
 
 ## 1. Reference-source inventory
 
@@ -709,3 +709,31 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - Original Java source, Maven build files, license and engine identity were not changed.
 
 **Stage 22 decision:** the identified Bench timing and aggregate-NPS semantic differences are corrected and guarded by a source-driven regression. Runtime performance remains unverified until the official network is supplied. This stage does not close the wider search-parity, official-network, Android or device-validation gaps.
+
+
+## Stage 23 — Java DataDebugger parsing and batch semantics — 17 December 2026
+
+### Source findings and corrections
+
+- Re-inspected the unchanged `src/main/java/com/kelseyde/calvin/utils/train/DataDebugger.java`.
+- Native parsing now follows Java `String.split("\\|")` behavior for trailing empty fields and consumes only fields 0, 1 and 2; additional pipe-separated fields do not become part of the result field.
+- Score parsing now requires a complete, valid signed 32-bit integer, matching `Integer.parseInt()` rather than accepting a numeric prefix. Whitespace trimming and case-insensitive result checks are preserved.
+- The `Math.abs(Integer.MIN_VALUE)` Java overflow edge case is reproduced without invoking C++ signed-overflow undefined behavior.
+- Preserved append mode, the 10,000-accepted-row batch write, and the original Java behavior of **not flushing the final partial batch**. This is a source-compatibility behavior, not an endorsement of that data-loss risk in a new utility.
+- Added `calvin/test-java-data-debugger.sh`, which checks the Java source contract and exercises 10,000-row flushing, append behavior, extra fields, trailing empty fields, strict integer parsing, both filters, `Integer.MIN_VALUE`, malformed input and final partial-batch behavior.
+
+### Verification
+
+- `bash calvin/test-java-data-debugger.sh` — **PASS**; warning-clean C++17 executable and all DataDebugger cases.
+- `bash calvin/test-java-bench.sh` — **PASS**; includes the Stage 22 Bench source-contract checks and scoredata regression.
+- `bash calvin/test-scoredata.sh` — **PASS**; Pretty summary/progress, partition error and accelerated timeout branch.
+- `bash calvin/test-java-movegen.sh` — **PASS**; 978 positions × 4 filters, 3,912 identical records and 54,405 emitted moves.
+- `bash calvin/test-java-see.sh` — **PASS**; 25,744 legal moves across 967 positions.
+- `bash calvin/test-java-search.sh` — **PASS**; 8 positions, 48 depth results and root-move node counts with the documented zero-weight mechanics fixture.
+- `bash calvin/test-java-san.sh` — **PASS**; 138 legal moves across 7 fixtures.
+- `bash calvin/test-java-pgn.sh` — **PASS**; all 6 PGN fixtures.
+- `bash calvin/test-java-pretty.sh` — **PASS**; Java/native banner, engine-info and search-info formatting plus live UCI behavior.
+- `bash calvin/test-java-parallel.sh` — **not rerun**; the Stage 21 attempt exceeded the 300-second execution limit.
+- Official NNUE performance/strength tests and Android/device tests remain unavailable; no synthetic-network performance claim is made.
+
+**Stage 23 decision:** the DataDebugger differences identified against the Java source are corrected and covered by executable regression cases. Calvin remains incomplete; official NNUE, broader search/parallel parity, Android/AArch64 and DroidFish/Galaxy A16 validation remain open. Booot remains on hold.

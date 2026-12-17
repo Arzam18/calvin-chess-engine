@@ -1,4 +1,4 @@
-# Calvin Native Port — Verification Record (Stage 16 current; prior stages retained)
+# Calvin Native Port — Verification Record (Stage 23 current; prior stages retained)
 
 **Date:** 14 December 2026  
 **Input:** `calvin-chess-engine-main (1).zip` (Calvin 6.2.0-SNAPSHOT)  
@@ -26,7 +26,7 @@ The uploaded archive contains 62 Java production source files and 26 Java test s
 - UCI handshake/options: 134 options observed (5 built-in + 129 EngineConfig tunables).
 - `params`: 129 SPSA rows observed; setting `LmrBase` through UCI updated the reported parameter value.
 - Java 50-position Bench command completed; synthetic fixture only. Result is not comparable to official Bench performance.
-- `data-debugger` smoke test: five input rows, three excluded by Java filters, two retained; final partial batch was written.
+- `data-debugger` Stage 23 regression: complete 10,000-row batches are appended; a final partial batch is intentionally not flushed, matching the original Java utility.
 - `scoredata` smoke test: one valid start-position row plus 9,999 prefiltered rows; output contained one scored row and excluded 9,999. The 20-worker/64 MB TT-per-worker setup peaked at approximately 1.37 GB RSS.
 - ASan/UBSan: passed start-position perft depth 4, `verifyaccum` and `verify960`.
 
@@ -524,3 +524,20 @@ The scoredata full-batch test used the temporary zero-weight network only to ini
 | Real depth-10 benchmark run | NOT RUN — official NNUE absent; synthetic-network NPS would not be meaningful |
 
 No benchmark speed, evaluation parity or playing-strength conclusion is drawn from the source/static test.
+
+
+## Stage 23 — DataDebugger source parity — 17 December 2026
+
+- Input: Stage 22 complete-source archive. Original Java source files were retained unchanged.
+- `test-java-data-debugger.sh`: **PASS**. The test compiled a warning-clean C++17 executable and validated Java-compatible `String.split("\\|")` trailing-empty handling, first-three-field parsing, strict signed 32-bit integer parsing, score/result filters, the `Integer.MIN_VALUE` absolute-value edge case, append mode, complete 10,000-row writes, dropped final partial batch and malformed-input failures.
+- `test-java-bench.sh`: **PASS**; includes the Stage 22 exact 50-FEN corpus and timing/NPS source-contract checks.
+- `test-scoredata.sh`: **PASS**; full-batch/Pretty progress, partition exception propagation and accelerated test-only timeout cancellation.
+- `test-java-movegen.sh`: **PASS**; 978 positions, 3,912 filter result records and 54,405 emitted moves matched.
+- `test-java-see.sh`: **PASS**; 25,744 legal moves across 967 positions matched.
+- `test-java-search.sh`: **PASS**; 8 positions, 48 iterative-depth records and root-move node counts matched with the documented zero-weight mechanics fixture. This is not NNUE evaluation or strength parity.
+- `test-java-san.sh`: **PASS**; 138 legal moves across 7 fixtures matched.
+- `test-java-pgn.sh`: **PASS**; all 6 PGN fixtures matched.
+- `test-java-pretty.sh` and `test-java-parallel.sh` were not rerun in this stage. The earlier parallel-suite run exceeded the 300-second execution limit.
+- Official NNUE was absent; no real-network evaluation, performance, strength, Android NDK, AArch64 or Galaxy A16 result is claimed.
+
+**Stage 23 result:** DataDebugger source-compatibility correction and documented host regression passed. Calvin is not yet a fully verified port.

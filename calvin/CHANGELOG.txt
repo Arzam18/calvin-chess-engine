@@ -287,3 +287,13 @@ Stage 22 — Java Bench timing and aggregate NPS parity — 17 December 2026
 - Preserved the exact 50-position FEN corpus, depth 10, one-thread execution, per-position history reset and three-pass command-line warm-up/discard behavior.
 - Added `test-java-bench.sh` to compare all 50 Java/native FENs and assert the source-derived depth, thread, reset, warm-up, timing and NPS contracts.
 - Static/source differential and warning-clean C++17 build passed. A real 50-position depth-10 benchmark run was not performed because the official NNUE is absent; no performance or strength result is claimed.
+
+
+Stage 23 — DataDebugger Java compatibility — 17 December 2026
+
+- Aligned native DataDebugger split/trailing-empty behavior with Java String.split("\\|") and limited parsing to the first three fields.
+- Enforced full signed 32-bit integer parsing, matching Integer.parseInt.
+- Reproduced Java Math.abs(Integer.MIN_VALUE) behavior without C++ signed-overflow undefined behavior.
+- Preserved append mode, complete 10,000-row writes and Java's unflushed final partial batch.
+- Added test-java-data-debugger.sh covering parsing, filters, batching, append behavior and malformed input.
+- Original Java sources and project build files remain unchanged.

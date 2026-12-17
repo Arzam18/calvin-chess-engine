@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <charconv>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -3629,26 +3630,88 @@ public:
 } // namespace calvin
 
 int run_data_debugger(const char* inputPath,const char* outputPath){
-    std::ifstream input(inputPath);if(!input){std::cerr<<"data-debugger: cannot open input file "<<inputPath<<std::endl;return 2;}
-    std::ofstream output(outputPath,std::ios::app);if(!output){std::cerr<<"data-debugger: cannot open output file "<<outputPath<<std::endl;return 2;}
-    constexpr size_t BATCH_SIZE=10000;std::vector<std::string> batch;batch.reserve(BATCH_SIZE);
-    uint64_t count=0,filtered=0;std::string line;
-    auto flush=[&](){for(const auto& item:batch)output<<item<<'\n';output.flush();batch.clear();};
-    while(std::getline(input,line)){
-        ++count;const size_t a=line.find('|');const size_t b=a==std::string::npos?a:line.find('|',a+1);
-        if(a==std::string::npos||b==std::string::npos){std::cerr<<"data-debugger: malformed line "<<count<<std::endl;return 3;}
-        try{
-            const std::string scoreText=line.substr(a+1,b-a-1);const std::string resultText=line.substr(b+1);
-            auto trim=[](std::string x){const auto first=x.find_first_not_of(" \t\r");if(first==std::string::npos)return std::string{};const auto last=x.find_last_not_of(" \t\r");return x.substr(first,last-first+1);};
-            const int score=std::stoi(trim(scoreText));const std::string result=trim(resultText);
-            const bool tooHigh=std::abs(score)>=10000;
-            const bool badResult=(score>=1000&&calvin::lower_ascii(result)=="0.0")||(score<=-1000&&calvin::lower_ascii(result)=="1.0");
+    std::ifstream input(inputPath);
+    if(!input){std::cerr<<"data-debugger: cannot open input file "<<inputPath<<std::endl;return 2;}
+    std::ofstream output(outputPath,std::ios::app);
+    if(!output){std::cerr<<"data-debugger: cannot open output file "<<outputPath<<std::endl;return 2;}
+
+    // Java DataDebugger writes only complete batches of 10,000 rows. Its final
+    // partial batch is intentionally not flushed; preserve that source behavior.
+    constexpr size_t BATCH_SIZE=10000;
+    std::vector<std::string> batch;
+    batch.reserve(BATCH_SIZE);
+    uint64_t count=0,filtered=0;
+    std::string line;
+    auto flush=[&](){
+        for(const auto& item:batch)output<<item<<'\n';
+        output.flush();
+        if(!output)throw std::runtime_error("failed to append filtered training data");
+        batch.clear();
+    };
+    auto trim=[](const std::string& value){
+        const auto first=value.find_first_not_of(" \t\r\n\f\v");
+        if(first==std::string::npos)return std::string{};
+        const auto last=value.find_last_not_of(" \t\r\n\f\v");
+        return value.substr(first,last-first+1);
+    };
+    auto parse_java_int=[](const std::string& value){
+        size_t used=0;
+        const long parsed=std::stol(value,&used,10);
+        if(used!=value.size()||parsed<std::numeric_limits<int>::min()||parsed>std::numeric_limits<int>::max())
+            throw std::invalid_argument("invalid Java integer");
+        return static_cast<int>(parsed);
+    };
+
+    try{
+        while(std::getline(input,line)){
+            ++count;
+            if(count%1000000==0)std::cout<<"count: "<<count<<", filtered: "<<filtered<<std::endl;
+
+            // Match String.split("\\|"): split on every pipe and discard
+            // trailing empty fields. DataDebugger consumes only fields 0..2.
+            std::vector<std::string> parts;
+            size_t begin=0;
+            while(true){
+                const size_t separator=line.find('|',begin);
+                if(separator==std::string::npos){parts.push_back(line.substr(begin));break;}
+                parts.push_back(line.substr(begin,separator-begin));
+                begin=separator+1;
+            }
+            if(!line.empty())while(!parts.empty()&&parts.back().empty())parts.pop_back();
+            if(parts.size()<3){
+                std::cerr<<"data-debugger: malformed line "<<count<<" (expected FEN | score | result)"<<std::endl;
+                return 3;
+            }
+
+            int score;
+            std::string result;
+            try{
+                // Java trims all three fields, although the FEN is retained only
+                // as part of the original line written to the output.
+                (void)trim(parts[0]);
+                score=parse_java_int(trim(parts[1]));
+                result=trim(parts[2]);
+            }catch(const std::exception&){
+                std::cerr<<"data-debugger: invalid score/result on line "<<count<<std::endl;
+                return 3;
+            }
+
+            // Java Math.abs(Integer.MIN_VALUE) overflows to itself; reproduce
+            // that defined Java int result without invoking C++ signed overflow.
+            const bool tooHigh=score!=std::numeric_limits<int>::min()&&std::abs(score)>=10000;
+            const std::string normalized=calvin::lower_ascii(result);
+            const bool badResult=(score>=1000&&normalized=="0.0")||(score<=-1000&&normalized=="1.0");
             if(tooHigh||badResult){++filtered;continue;}
-            batch.push_back(line);if(batch.size()==BATCH_SIZE)flush();
-        }catch(...){std::cerr<<"data-debugger: invalid score/result on line "<<count<<std::endl;return 3;}
-        if(count%1000000==0)std::cout<<"count: "<<count<<", filtered: "<<filtered<<std::endl;
+
+            batch.push_back(line);
+            if(batch.size()==BATCH_SIZE)flush();
+        }
+    }catch(const std::exception& error){
+        std::cerr<<"data-debugger: "<<error.what()<<std::endl;
+        return 4;
     }
-    if(!batch.empty())flush();
+
+    // Deliberately no final flush: the original Java utility drops a partial batch.
     std::cout<<"total positions: "<<count<<"\nfiltered positions: "<<filtered<<std::endl;
     return 0;
 }
