@@ -178,3 +178,7 @@ Run `bash calvin/test-java-uci-command.sh` for the parser/command regression. Th
 ### Stage 28 — UCI tokenization compatibility
 
 Native UCI tokenization now follows Java `String.trim()` and `String.split(" ")`: only literal spaces separate tokens, interior empty tokens are retained, trailing empty tokens are dropped, and leading/trailing characters <= U+0020 are trimmed. Embedded tabs are not internal separators. Run `bash calvin/test-java-uci-command.sh` for the Java/native parser regression. Java exception stack traces are not reproduced byte-for-byte.
+
+## Stage 29 — UCI command exception recovery
+
+Each native UCI input line is now executed behind a command-level exception boundary. A command that throws reports `info error error processing command ...` and does not prevent later commands from being processed, matching the Java command consumer's recovery boundary. Java stack-trace formatting is not reproduced. `test-java-uci-command.sh` includes a test-only exception injection (`CALVIN_TESTING`) to verify recovery; the injection command is not present in normal builds.

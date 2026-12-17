@@ -828,3 +828,11 @@ Run `bash calvin/test-java-uci-command.sh` for Java `UCICommand` parser expectat
 The native command tokenizer now matches the original `UCICommand.parse()` sequence for the tested cases: Java `String.trim()` semantics (remove leading/trailing characters <= U+0020), followed by `String.split(" ")` on one literal space. Interior empty tokens are preserved, trailing empty tokens are discarded, and embedded tabs are not treated as separators. This also means a fully trimmed empty line yields Java's single empty token rather than an empty token vector.
 
 `test-java-uci-command.sh` now checks repeated spaces, empty label values, embedded tabs, leading/trailing control characters and native command dispatch. It passed with a warning-enabled C++17 build. The temporary all-zero network only permits process startup; it does not test NNUE evaluation. Native exception/error output still does not reproduce Java stack traces. Search/parallel-search parity, official NNUE validation, Android/AArch64 and device/strength testing remain open; Calvin remains incomplete and Booot remains on hold.
+
+## Stage 29 — UCI command-level exception isolation — 17 December 2026
+
+Java's `UCICommandType.CommandConsumer.accept()` catches exceptions around each command execution, writes `info error error processing command` with the exception message and stack trace, and then allows the scanner loop to continue with the next input line. Native command dispatch previously had no equivalent outer command boundary, so an exception escaping a command could terminate the UCI process.
+
+Native dispatch now wraps `command_impl()` in a per-command `try/catch`. `std::exception::what()` is reported after the same UCI error prefix; unknown exceptions receive a stable fallback. A test-only `CALVIN_TESTING` command deliberately throws, and the extended UCI regression confirms the error is emitted and the next `isready` is still handled. The test-only injection branch is excluded from ordinary builds.
+
+This ports the command isolation/lifecycle behavior, not Java's stack trace text or exception class names. The regression uses a temporary zero-weight network only for startup. Official NNUE evaluation, full Searcher/Lazy SMP parity, Android/AArch64, DroidFish and Galaxy A16 testing remain open. Calvin is not complete; Booot remains on hold.

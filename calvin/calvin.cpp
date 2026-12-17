@@ -3741,7 +3741,7 @@ class UCIEngine {
                  <<"                       -- resume: the line number to resume from (default 0)\n"
                  <<"quit           -- exit the application\n\n";
     }
-    void command(const std::string& line){auto t=split(line);if(t.empty())return;const std::string originalCommand=t[0];const std::string c=lower_ascii(originalCommand);
+    void command_impl(const std::string& line){auto t=split(line);if(t.empty())return;const std::string originalCommand=t[0];const std::string c=lower_ascii(originalCommand);
         if(c=="uci"){std::cout<<"id name Calvin 6.1.1"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;UCI_PRETTY_ENABLED.store(false,std::memory_order_relaxed);std::cout<<"uciok"<<std::endl;}
         else if(c=="isready")std::cout<<"readyok"<<std::endl;
         else if(c=="help")print_help();
@@ -3782,6 +3782,9 @@ class UCIEngine {
         else if(c=="params"){finish_search();print_params();}
         else if(c=="verify-tunables"){finish_search();print_tunable_diagnostics();}
         else if(c=="verify-uci-parser"){std::string reason;const bool ok=verify_uci_parser(reason);std::cout<<"info string UCI parser verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+#ifdef CALVIN_TESTING
+        else if(c=="verify-command-exception"){throw std::runtime_error("test command exception");}
+#endif
         else if(c=="hashfull"){finish_search();std::cout<<std::fixed<<std::setprecision(1)<<tt.fill_permille()/10.0<<std::endl;} 
         else if(c=="pretty"){prettyEnabled=!prettyEnabled;UCI_PRETTY_ENABLED.store(prettyEnabled,std::memory_order_relaxed);std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
         else if(c=="verify-pretty"){
@@ -3898,6 +3901,19 @@ public:
             // Preserve Java's integer operation order: (nodes / millis) * 1000.
             const uint64_t nps=totalSearchTimeMs>0?(totalNodes/totalSearchTimeMs)*1000:0;
             std::cout<<totalNodes<<" nodes "<<nps<<" nps"<<std::endl;
+        }
+    }
+    // Java UCICommandType.CommandConsumer catches command-level exceptions, emits
+    // an UCI error, and continues processing subsequent input lines. Keep the
+    // same isolation boundary in native mode so one malformed command cannot
+    // terminate a tournament-engine session.
+    void command(const std::string& line){
+        try {
+            command_impl(line);
+        } catch(const std::exception& error) {
+            std::cout << "info error error processing command " << error.what() << std::endl;
+        } catch(...) {
+            std::cout << "info error error processing command unknown native exception" << std::endl;
         }
     }
     void loop(){std::string line;while(!quit&&std::getline(std::cin,line)){command(line);}finish_search();}

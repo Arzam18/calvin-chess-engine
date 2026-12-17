@@ -618,3 +618,14 @@ The test uses a temporary zero-weight NNUE file solely to permit native engine s
 | Warning-enabled C++17 compile | PASS — `-Wall -Wextra -Wpedantic` |
 
 The regression uses a temporary zero-weight NNUE only to satisfy native startup; it makes no evaluation, search-strength or official-network claim. Exception stack-trace output remains different from Java. The full `test-native.sh` wrapper was not run end-to-end.
+
+## Stage 29 — UCI command exception recovery
+
+| Check | Result |
+|---|---|
+| `test-java-uci-command.sh` | PASS — Java parser oracle, native UCI dispatch/option/position checks and exception recovery |
+| Per-command exception boundary | PASS — injected test exception emits `info error` and following `isready` returns `readyok` |
+| Test hook isolation | PASS — exception injection is guarded by `CALVIN_TESTING` |
+| Warning-enabled C++17 compile | PASS — `-Wall -Wextra -Wpedantic` |
+
+The script creates a temporary zero-weight NNUE solely to permit process startup; no evaluation or playing-strength claim is made. Native exception output does not reproduce Java exception class/stack-trace text byte-for-byte. `test-native.sh` was not run end-to-end.

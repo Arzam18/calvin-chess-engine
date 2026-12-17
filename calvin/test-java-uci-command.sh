@@ -10,7 +10,7 @@ mapfile -t JAVA_SOURCES < <(find "$PROJECT_ROOT/src/main/java" -name '*.java' -t
 javac --add-modules jdk.incubator.vector -d "$TMP/classes" "${JAVA_SOURCES[@]}"
 javac --add-modules jdk.incubator.vector -cp "$TMP/classes" -d "$TMP/classes" "$ROOT/JavaUciCommandParityDriver.java"
 java --add-modules jdk.incubator.vector -cp "$TMP/classes" com.kelseyde.calvin.uci.JavaUciCommandParityDriver > "$TMP/java.out" 2> "$TMP/java.err"
-g++ -std=c++17 -O1 -DNDEBUG -pthread -Wall -Wextra -Wpedantic "$ROOT/calvin.cpp" -o "$TMP/native/calvin"
+g++ -std=c++17 -O1 -DNDEBUG -DCALVIN_TESTING -pthread -Wall -Wextra -Wpedantic "$ROOT/calvin.cpp" -o "$TMP/native/calvin"
 python3 - "$TMP/native/calvin1024_8b.nnue" <<'PY'
 import pathlib, sys
 # Temporary zero network only satisfies the engine's startup loader. These
@@ -66,5 +66,12 @@ grep -qx 'info error unknown command MYSTERY' <<<"$OUT"
 # A positive perft remains available and the UCI command is case-insensitive.
 PERFT="$(cd "$TMP/native" && printf '%s\n' 'POSITION startpos' 'GO perft 2' 'quit' | ./calvin)"
 grep -qx 'Nodes searched: 400' <<<"$PERFT"
+# A command that throws during native numeric conversion must be isolated; the
+# following UCI command must still be processed, matching Java's per-command
+# CommandConsumer exception boundary (stack-trace text is not emulated).
+ERROR_OUT="$(cd "$TMP/native" && printf '%s\n' 'verify-command-exception' 'isready' 'quit' | ./calvin)"
+grep -q '^info error error processing command ' <<<"$ERROR_OUT"
+grep -qx 'readyok' <<<"$ERROR_OUT"
 echo 'PASS: Java UCI command parsing expectations and native UCI dispatch/option/position regressions'
+echo 'PASS: command-level exception isolation and continued UCI input processing'
 echo 'NOTE: Java UCICommand parser cases and native end-to-end checks are complementary; no NNUE evaluation/search parity is asserted.'

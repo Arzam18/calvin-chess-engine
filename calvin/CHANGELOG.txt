@@ -339,3 +339,11 @@ Stage 28 — Java UCI literal-space tokenization parity — 17 December 2026
 - Matched Java trim's removal of leading/trailing characters at or below U+0020, including tabs and line controls.
 - Extended the Java parser oracle and native UCI regression for repeated spaces, empty values, embedded tabs and trimmed control characters.
 - `test-java-uci-command.sh` passed; warning-enabled C++17 compilation passed. This closes the previously documented tokenizer gap for the tested semantics, but does not reproduce Java exception stack traces.
+
+Stage 29 — UCI command-level exception isolation — 17 December 2026
+
+- Wrapped each native UCI command execution in a command-level exception boundary, matching Java UCICommandType.CommandConsumer's behavior of catching command exceptions, reporting an `info error`, and continuing to process subsequent input lines.
+- Standard exceptions report their native `what()` message; unknown native exceptions receive a stable fallback message. Java stack-trace formatting is not reproduced.
+- Added a `CALVIN_TESTING`-only `verify-command-exception` injection point and extended `test-java-uci-command.sh` to prove that a thrown command exception is reported and the following `isready` command still receives `readyok`. The test hook is absent from normal production builds.
+- `test-java-uci-command.sh` passed, including Java parser-oracle checks, native command/option/position regressions and command-exception recovery. C++ compilation used `-Wall -Wextra -Wpedantic` without warnings.
+- The temporary zero-weight NNUE is startup-only; no evaluation, search, official-network or playing-strength parity is claimed. Native messages still do not reproduce Java stack traces byte-for-byte.
