@@ -639,3 +639,65 @@ The script creates a temporary zero-weight NNUE solely to permit process startup
 | Warning-enabled C++17 compile | PASS — `-Wall -Wextra -Wpedantic` |
 
 The test uses a temporary zero-weight NNUE only for startup. It does not validate official-network evaluation, search parity, engine strength, or exact Java thread scheduling/interrupt behavior. The complete `test-native.sh` wrapper was not run end-to-end.
+
+## Stage 31 — UCI stop/ponder/restart lifecycle regression
+
+- `bash calvin/test-java-uci-command.sh`: PASS.
+- Java parser oracle and native UCI dispatch/option/position checks: PASS.
+- Per-command exception isolation and continued input processing: PASS.
+- Repeated stop (`go infinite`, `stop`, `stop`, `isready`, `quit`): PASS; `readyok` and `bestmove` observed.
+- Ponder transition (`go ponder infinite`, `ponderhit`, `isready`, `stop`, `quit`): PASS; `readyok` and `bestmove` observed.
+- Stop/restart (`go infinite`, `stop`, `go depth 1`, `quit`): PASS; both searches published `bestmove`.
+- The script uses a temporary zero-weight NNUE only for startup. No official NNUE, evaluation parity, search strength, Android, or device claims are made.
+
+
+## Stage 32 — NNUE SCReLU arithmetic differential
+
+| Check | Result |
+|---|---|
+| `test-java-screlu.sh` | PASS — Java/native exact output on two FENs for signed-short overflow fixture (-244 cp) and no-final-clamp fixture (+34,962 cp) |
+| Warning-enabled C++17 builds | PASS — `-Wall -Wextra -Wpedantic` for both adversarial network cases |
+| `test-java-parallel.sh` | PASS — four synthetic full-refresh evals, 48 incremental child evals, accumulator refresh/update, Java/native Threads=2/4 reduction invariants, forced mate, four non-zero evaluation-dependent search diagnostics, and four-thread stop/restart |
+
+The synthetic networks deliberately exercise arithmetic edge cases and are not the official Calvin NNUE. No official-network inference, Android NDK/AArch64 execution, DroidFish runtime or Galaxy A16 strength result is established.
+
+
+## Stage 33 — NNUE accumulator multi-ply stack
+
+- `bash calvin/test-java-accum-sequences.sh` — **PASS**. A temporary deterministic non-zero synthetic network was generated; warning-enabled C++17 compilation passed; the native diagnostic compared incremental accumulators and evaluations with full refresh for 480 deterministic legal plies across seven fixtures, then verified 480 reverse-unmake steps and restoration of the original board/accumulator stack.
+- `bash calvin/test-java-screlu.sh` — **PASS** after Stage 33 changes. Java/native SCReLU results matched at -244 cp for the signed-short overflow fixture and +34,962 cp for the no-final-clamp fixture.
+
+The sequence test is native incremental-versus-full-refresh verification, not a direct Java runtime comparison of every accumulator vector. Both tests use synthetic networks; the official `calvin1024_8b.nnue` remains absent. No Android NDK/AArch64, DroidFish, Galaxy A16 or playing-strength result is claimed.
+
+
+## Stage 34 — exhaustive NNUE feature-index mapping
+
+- `bash calvin/test-java-feature-index.sh` — **PASS**; Java `Feature.index()` and native `feature_index()` matched byte-for-byte for all 3,072 combinations (6 pieces × 64 squares × 2 piece colours × 2 perspectives × 2 mirror states).
+- Native debug build passed `-Wall -Wextra -Wpedantic`; Java oracle compiled against the original production sources.
+
+This test establishes feature-index arithmetic only. King-bucket maps, mirror/bucket transition decisions, cache behavior, official NNUE loading and real-network evaluation remain separate validation tasks.
+
+
+## Stage 35 — NNUE king-state mapping and refresh predicate
+
+- `bash calvin/test-java-king-state.sh` — **PASS**; Java/native king state matched for 128 records (all 64 king squares from both perspectives), and Java/native refresh decisions matched for 8,192 origin/destination pairs (all 64 × 64 transitions from both perspectives).
+- Native debug build used C++17 `-Wall -Wextra -Wpedantic`; Java oracle compiled against the original production source.
+- The diagnostic invokes the same native helper functions used by production accumulator rebuild/update paths. This validates mapping and refresh decisions, not Finny cache correctness, complete Java/native fused accumulator update parity, official NNUE loading, Android execution, or playing strength.
+
+
+## Stage 37 — fused NNUE accumulator update forms
+
+- `bash calvin/test-native-fused-accumulator.sh` — **PASS**; 192 fused-vs-sequential accumulator comparisons across all four Java update forms, both perspectives, and mirrored/unmirrored feature indexing. Deterministic non-zero synthetic feature weights exercise signed-16-bit wraparound.
+- `bash calvin/test-native-input-bucket-cache.sh` — **PASS**; 24 cached-vs-uncached refresh comparisons plus 480-ply incremental-vs-refresh and 480 reverse-unmake checks.
+- `bash calvin/test-java-feature-index.sh` — **PASS**; 3,072 Java/native feature-index combinations.
+- `bash calvin/test-java-king-state.sh` — **PASS**; 128 king states and 8,192 transitions. The combined test command timed out at this suite, so it was rerun separately.
+- `bash calvin/test-java-accum-sequences.sh` — **PASS**; 480 deterministic legal plies and 480 reverse unmake steps.
+- Native builds used C++17 `-Wall -Wextra -Wpedantic`. The ARM NEON source path is implemented but no Android NDK/AArch64 compile or execution was performed. Tests use synthetic weights; no official-network evaluation, performance or playing-strength claim is made. Stage 38 adds a direct Java runtime comparison for the fused update forms; see the Stage 38 record below.
+
+
+## Stage 38 — direct Java/native fused accumulator differential
+
+- `bash calvin/test-java-fused-accumulator.sh` — **PASS**; direct calls to Java `Accumulator.apply()` compared against the native production fused kernel for 192 cases, all four update shapes, both perspectives, and both mirror states. All 1024 lanes per case contribute to the compared digest; matching digest: `f976eb79e19c81f2`.
+- The driver compiles the unchanged Java production source. A valid-sized zero network resource is used only for `NNUE.NETWORK` static initialization; the test update arrays are deterministic, non-zero synthetic weights.
+- The native `verifyfused` diagnostic emits the digest and `test-native.sh` now runs this direct differential after the native fused-vs-sequential test.
+- The Java/native fused arithmetic comparison is now direct for the tested update forms. Official NNUE loading/evaluation, full search parity, Android NDK/AArch64 compilation/execution, Galaxy A16 performance, and playing strength remain unvalidated.

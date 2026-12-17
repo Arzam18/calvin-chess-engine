@@ -1400,6 +1400,16 @@ static constexpr int KING_BUCKET[64]={
     7,7,7,7,7,7,7,7
 };
 
+static inline bool nnue_king_mirror(int kingSquare) { return file_of(kingSquare)>3; }
+static inline int nnue_king_bucket(int kingSquare,int perspective) {
+    const int oriented=perspective==WHITE?kingSquare:flip_rank(kingSquare);
+    return KING_BUCKET[oriented];
+}
+static inline bool nnue_king_refresh_required(int oldKing,int newKing,int perspective) {
+    return nnue_king_mirror(oldKing)!=nnue_king_mirror(newKing) ||
+           nnue_king_bucket(oldKing,perspective)!=nnue_king_bucket(newKing,perspective);
+}
+
 struct Accumulator { std::array<int16_t,HIDDEN> white{}; std::array<int16_t,HIDDEN> black{}; };
 
 int feature_index(int piece, int sq, int pieceColour, int perspective, bool mirror) {
@@ -1417,11 +1427,111 @@ void apply_feature(std::array<int16_t,HIDDEN>& acc, const int16_t* weights, int 
 #endif
 }
 
+// Java Accumulator.apply() fuses the move's feature deltas into one vector pass.
+// The four legal update shapes are ADD, ADD_SUB, ADD_SUB_SUB and
+// ADD_ADD_SUB_SUB. Every operation is signed-16 modular arithmetic, exactly
+// like ShortVector.add/sub; the order is retained to match Java's expression.
+struct NnueFeatureChange { int piece, square, colour, sign; };
+static bool apply_fused_features(std::array<int16_t,HIDDEN>& acc,
+                                 const int16_t* weights, int perspective,
+                                 bool mirror, const NnueFeatureChange* changes,
+                                 int count) {
+    int adds[2]{}, subs[2]{}, addCount=0, subCount=0;
+    for(int i=0;i<count;++i) {
+        const int idx=feature_index(changes[i].piece,changes[i].square,
+                                    changes[i].colour,perspective,mirror);
+        if(changes[i].sign>0) { if(addCount>=2) return false; adds[addCount++]=idx; }
+        else { if(subCount>=2) return false; subs[subCount++]=idx; }
+    }
+    if(!((addCount==1&&subCount==0)||(addCount==1&&subCount==1)||
+         (addCount==1&&subCount==2)||(addCount==2&&subCount==2))) return false;
+    const int16_t* a1=addCount>0?weights+static_cast<size_t>(adds[0])*HIDDEN:nullptr;
+    const int16_t* a2=addCount>1?weights+static_cast<size_t>(adds[1])*HIDDEN:nullptr;
+    const int16_t* s1=subCount>0?weights+static_cast<size_t>(subs[0])*HIDDEN:nullptr;
+    const int16_t* s2=subCount>1?weights+static_cast<size_t>(subs[1])*HIDDEN:nullptr;
+#if CALVIN_NEON
+    for(int i=0;i<HIDDEN;i+=8) {
+        int16x8_t v=vld1q_s16(acc.data()+i);
+        if(a1) v=vaddq_s16(v,vld1q_s16(a1+i));
+        if(a2) v=vaddq_s16(v,vld1q_s16(a2+i));
+        if(s1) v=vsubq_s16(v,vld1q_s16(s1+i));
+        if(s2) v=vsubq_s16(v,vld1q_s16(s2+i));
+        vst1q_s16(acc.data()+i,v);
+    }
+#else
+    for(int i=0;i<HIDDEN;++i) {
+        uint16_t v=static_cast<uint16_t>(acc[i]);
+        if(a1) v=static_cast<uint16_t>(v+static_cast<uint16_t>(a1[i]));
+        if(a2) v=static_cast<uint16_t>(v+static_cast<uint16_t>(a2[i]));
+        if(s1) v=static_cast<uint16_t>(v-static_cast<uint16_t>(s1[i]));
+        if(s2) v=static_cast<uint16_t>(v-static_cast<uint16_t>(s2[i]));
+        std::memcpy(&acc[i],&v,sizeof(v));
+    }
+#endif
+    return true;
+}
+
+// Java InputBucketCache (Finny tables): one cached accumulator and board
+// signature for each perspective, mirror orientation, and king bucket. A
+// thread-local instance mirrors Java's per-NNUE/per-search-worker ownership and
+// avoids races between Lazy-SMP workers.
+struct InputBucketCacheEntry {
+    std::array<uint64_t,8> bitboards{}; // six piece types, white occupancy, black occupancy
+    std::array<int16_t,HIDDEN> features{};
+    bool valid=false;
+};
+using InputBucketCache = std::array<std::array<std::array<InputBucketCacheEntry,BUCKETS>,2>,2>;
+static thread_local InputBucketCache INPUT_BUCKET_CACHE{};
+
+static std::array<uint64_t,8> nnue_board_bitboards(const Board& b) {
+    std::array<uint64_t,8> bb{};
+    for(int sq=0;sq<64;++sq) {
+        const int pc=b.sq[sq]; if(!pc) continue;
+        const int type=type_of(pc);
+        const int colour=colour_of(pc);
+        const uint64_t bit=1ULL<<sq;
+        if(type>=0&&type<6) bb[static_cast<size_t>(type)]|=bit;
+        bb[static_cast<size_t>(6+colour)]|=bit;
+    }
+    return bb;
+}
+
+static void rebuild_perspective_uncached(const Board& b, int perspective, std::array<int16_t,HIDDEN>& acc) {
+    const int king=b.king_square(perspective); if(king==NO_SQ){acc.fill(0);return;}
+    const bool mirror=nnue_king_mirror(king); const int bucket=nnue_king_bucket(king,perspective);
+    std::copy(NET.inputBias.begin(),NET.inputBias.end(),acc.begin());
+    const int16_t* weights=NET.bucket_weights(bucket);
+    for(int sq=0;sq<64;++sq) { const int pc=b.sq[sq]; if(!pc) continue;
+        apply_feature(acc,weights,feature_index(type_of(pc),sq,colour_of(pc),perspective,mirror),+1);
+    }
+}
+
 void rebuild_perspective(const Board& b, int perspective, std::array<int16_t,HIDDEN>& acc) {
-    int king=b.king_square(perspective); if(king==NO_SQ){acc.fill(0);return;}
-    bool mirror=file_of(king)>3; int orientedKing=perspective==WHITE?king:flip_rank(king); int bucket=KING_BUCKET[orientedKing];
-    std::copy(NET.inputBias.begin(),NET.inputBias.end(),acc.begin()); const int16_t* weights=NET.bucket_weights(bucket);
-    for(int s=0;s<64;++s){int pc=b.sq[s];if(!pc)continue;int idx=feature_index(type_of(pc),s,colour_of(pc),perspective,mirror);apply_feature(acc,weights,idx,+1);}
+    const int king=b.king_square(perspective); if(king==NO_SQ){acc.fill(0);return;}
+    const bool mirror=nnue_king_mirror(king); const int bucket=nnue_king_bucket(king,perspective);
+    auto& entry=INPUT_BUCKET_CACHE[static_cast<size_t>(perspective)][mirror?0u:1u][static_cast<size_t>(bucket)];
+    const auto current=nnue_board_bitboards(b);
+    if(!entry.valid) {
+        entry.features=NET.inputBias;
+        entry.bitboards.fill(0);
+        entry.valid=true;
+    }
+    const int16_t* weights=NET.bucket_weights(bucket);
+    // Match InputBucketCache: piece-type bitboards are intersected with each
+    // colour occupancy bitboard, then additions and removals are applied.
+    for(int colour=0;colour<2;++colour) for(int type=0;type<6;++type) {
+        const uint64_t now=current[static_cast<size_t>(type)] & current[static_cast<size_t>(6+colour)];
+        const uint64_t was=entry.bitboards[static_cast<size_t>(type)] & entry.bitboards[static_cast<size_t>(6+colour)];
+        uint64_t added=now&~was, removed=was&~now;
+        while(added) { const int sq=__builtin_ctzll(added); added&=added-1;
+            apply_feature(entry.features,weights,feature_index(type,sq,colour,perspective,mirror),+1);
+        }
+        while(removed) { const int sq=__builtin_ctzll(removed); removed&=removed-1;
+            apply_feature(entry.features,weights,feature_index(type,sq,colour,perspective,mirror),-1);
+        }
+    }
+    entry.bitboards=current;
+    acc=entry.features;
 }
 
 void rebuild_accumulator(const Board& b, Accumulator& a) { rebuild_perspective(b,WHITE,a.white); rebuild_perspective(b,BLACK,a.black); }
@@ -1429,7 +1539,7 @@ void rebuild_accumulator(const Board& b, Accumulator& a) { rebuild_perspective(b
 void update_accumulator(const Board& after, const Undo& u, const Accumulator& prev, Accumulator& next) {
     if(u.null_move){next=prev;return;}
     next=prev; int us=after.white_to_move?BLACK:WHITE; Move m=u.move;
-    struct Change{int piece,sq,colour,sign;}; Change ch[6]; int n=0;
+    NnueFeatureChange ch[6]; int n=0;
     ch[n++]={type_of(u.moving),m.from(),us,-1};
     ch[n++]={m.promotion()?m.promo_type():type_of(u.moving),m.castle()?u.castle_king_to:m.to(),us,+1};
     if(u.captured)ch[n++]={type_of(u.captured),u.captured_sq,1-us,-1};
@@ -1437,14 +1547,27 @@ void update_accumulator(const Board& after, const Undo& u, const Accumulator& pr
     for(int perspective=0;perspective<2;++perspective){
         int oldKing=(perspective==us&&type_of(u.moving)==KING)?m.from():after.king_square(perspective);
         int newKing=after.king_square(perspective);
-        bool oldMirror=file_of(oldKing)>3,newMirror=file_of(newKing)>3;
-        int oldOrient=perspective==WHITE?oldKing:flip_rank(oldKing),newOrient=perspective==WHITE?newKing:flip_rank(newKing);
-        int oldBucket=KING_BUCKET[oldOrient],newBucket=KING_BUCKET[newOrient];
+        bool newMirror=nnue_king_mirror(newKing);
+        int newBucket=nnue_king_bucket(newKing,perspective);
         auto& target=perspective==WHITE?next.white:next.black;
-        if(oldMirror!=newMirror||oldBucket!=newBucket){rebuild_perspective(after,perspective,target);continue;}
+        if(nnue_king_refresh_required(oldKing,newKing,perspective)){rebuild_perspective(after,perspective,target);continue;}
         const int16_t* weights=NET.bucket_weights(newBucket);
-        for(int i=0;i<n;++i)apply_feature(target,weights,feature_index(ch[i].piece,ch[i].sq,ch[i].colour,perspective,newMirror),ch[i].sign);
+        // Java's Accumulator.apply() performs one fused pass for each
+        // perspective. A fallback is retained for defensive handling of any
+        // future move shape outside Java's four declared update forms.
+        if(!apply_fused_features(target,weights,perspective,newMirror,ch,n))
+            for(int i=0;i<n;++i)apply_feature(target,weights,feature_index(ch[i].piece,ch[i].square,ch[i].colour,perspective,newMirror),ch[i].sign);
     }
+}
+
+static int16_t wrap_i16(int32_t value) {
+    uint16_t bits=static_cast<uint16_t>(static_cast<uint32_t>(value));
+    int16_t result; std::memcpy(&result,&bits,sizeof(result)); return result;
+}
+
+static int32_t wrap_i32(int64_t value) {
+    uint32_t bits=static_cast<uint32_t>(static_cast<uint64_t>(value));
+    int32_t result; std::memcpy(&result,&bits,sizeof(result)); return result;
 }
 
 int nnue_forward(const Accumulator& a, int stm) {
@@ -1457,12 +1580,14 @@ int nnue_forward(const Accumulator& a, int stm) {
         int16x8_t u=vminq_s16(vmaxq_s16(vld1q_s16(us.data()+i),zero),ceiling);
         int16x8_t t=vminq_s16(vmaxq_s16(vld1q_s16(them.data()+i),zero),ceiling);
         int16x8_t wu=vld1q_s16(NET.outputWeights.data()+i), wt=vld1q_s16(NET.outputWeights.data()+HIDDEN+i);
+        // Java ShortVector.mul wraps to signed 16-bit before widening.
+        int16x8_t ut=vmulq_s16(u,wu), tt=vmulq_s16(t,wt);
         int32x4_t ulo=vmovl_s16(vget_low_s16(u)), uhi=vmovl_s16(vget_high_s16(u));
         int32x4_t tlo=vmovl_s16(vget_low_s16(t)), thi=vmovl_s16(vget_high_s16(t));
-        int32x4_t wulo=vmovl_s16(vget_low_s16(wu)), wuhi=vmovl_s16(vget_high_s16(wu));
-        int32x4_t wtlo=vmovl_s16(vget_low_s16(wt)), wthi=vmovl_s16(vget_high_s16(wt));
-        int32x4_t tu=vmulq_s32(vmulq_s32(ulo,ulo),wulo), tv=vmulq_s32(vmulq_s32(uhi,uhi),wuhi);
-        int32x4_t uu=vmulq_s32(vmulq_s32(tlo,tlo),wtlo), vv=vmulq_s32(vmulq_s32(thi,thi),wthi);
+        int32x4_t utlo=vmovl_s16(vget_low_s16(ut)), uthi=vmovl_s16(vget_high_s16(ut));
+        int32x4_t ttlo=vmovl_s16(vget_low_s16(tt)), tthi=vmovl_s16(vget_high_s16(tt));
+        int32x4_t tu=vmulq_s32(ulo,utlo), tv=vmulq_s32(uhi,uthi);
+        int32x4_t uu=vmulq_s32(tlo,ttlo), vv=vmulq_s32(thi,tthi);
         sums[0]=vaddq_s64(sums[0],vmovl_s32(vget_low_s32(tu))); sums[1]=vaddq_s64(sums[1],vmovl_s32(vget_high_s32(tu)));
         sums[2]=vaddq_s64(sums[2],vmovl_s32(vget_low_s32(tv))); sums[3]=vaddq_s64(sums[3],vmovl_s32(vget_high_s32(tv)));
         sums[0]=vaddq_s64(sums[0],vmovl_s32(vget_low_s32(uu))); sums[1]=vaddq_s64(sums[1],vmovl_s32(vget_high_s32(uu)));
@@ -1470,14 +1595,90 @@ int nnue_forward(const Accumulator& a, int stm) {
     }
     for(auto& v:sums)sum+=vgetq_lane_s64(v,0)+vgetq_lane_s64(v,1);
 #else
-    for(int i=0;i<HIDDEN;++i){int u=std::clamp<int>(us[i],0,255),t=std::clamp<int>(them[i],0,255);sum+=static_cast<int64_t>(u)*u*NET.outputWeights[i]+static_cast<int64_t>(t)*t*NET.outputWeights[HIDDEN+i];}
+    for(int i=0;i<HIDDEN;++i){
+        int u=std::clamp<int>(us[i],0,255),t=std::clamp<int>(them[i],0,255);
+        int16_t ut=wrap_i16(u*static_cast<int>(NET.outputWeights[i]));
+        int16_t tt=wrap_i16(t*static_cast<int>(NET.outputWeights[HIDDEN+i]));
+        sum+=static_cast<int64_t>(u)*ut+static_cast<int64_t>(t)*tt;
+    }
 #endif
-    int64_t eval=sum/255+NET.outputBias; eval=eval*400/(255*64);
-    return static_cast<int>(std::clamp<int64_t>(eval,-20000,20000));
+    // Screlu uses IntVector accumulators and Java int arithmetic. Preserve the
+    // 32-bit wrap at the reduction boundary and at each subsequent operation.
+    int32_t eval=wrap_i32(sum);
+    eval=eval/255;
+    eval=wrap_i32(static_cast<int64_t>(eval)+NET.outputBias);
+    eval=wrap_i32(static_cast<int64_t>(eval)*400);
+    eval=eval/(255*64);
+    return eval;
 }
 
 bool same_accumulator(const Accumulator& a,const Accumulator& b) {
     return a.white==b.white && a.black==b.black;
+}
+
+bool verify_fused_accumulator_updates(std::string& reason) {
+    // Deterministic, non-zero synthetic feature weights let this arithmetic
+    // test run without the production NNUE file. Compare the fused production
+    // kernel with Java's sequential ShortVector add/sub expression lane by lane.
+    std::vector<int16_t> weights(static_cast<size_t>(INPUTS)*HIDDEN);
+    uint32_t state=0x6d2b79f5u;
+    auto next=[&]() { state^=state<<13; state^=state>>17; state^=state<<5; return state; };
+    for(auto& v:weights) v=static_cast<int16_t>(next()&0xffffu);
+    const int shapes[4][4]={{1,0,0,0},{1,1,0,0},{1,2,0,0},{2,2,0,0}};
+    int comparisons=0;
+    uint64_t directJavaHash=0xcbf29ce484222325ULL;
+    for(int perspective=0;perspective<2;++perspective) for(int mirror=0;mirror<2;++mirror)
+      for(const auto& shape:shapes) for(int trial=0;trial<12;++trial) {
+        std::array<int16_t,HIDDEN> fused{},reference{};
+        for(int i=0;i<HIDDEN;++i) fused[i]=reference[i]=static_cast<int16_t>(next()&0xffffu);
+        NnueFeatureChange changes[4]; int count=0;
+        for(int i=0;i<shape[0];++i) changes[count++]={i%6,static_cast<int>(next()%64),static_cast<int>(next()%2),+1};
+        for(int i=0;i<shape[1];++i) changes[count++]={static_cast<int>(next()%6),static_cast<int>(next()%64),static_cast<int>(next()%2),-1};
+        if(!apply_fused_features(fused,weights.data(),perspective,mirror,changes,count)) {
+          reason="fused kernel rejected a Java update shape"; return false;
+        }
+        for(int i=0;i<count;++i) apply_feature(reference,weights.data(),feature_index(changes[i].piece,changes[i].square,changes[i].colour,perspective,mirror),changes[i].sign);
+        if(fused!=reference) { reason="fused/sequential lane mismatch at perspective "+std::to_string(perspective)+", mirror "+std::to_string(mirror)+", trial "+std::to_string(trial); return false; }
+        for(int16_t lane:fused) {
+            uint16_t v=static_cast<uint16_t>(lane);
+            directJavaHash^=static_cast<uint8_t>(v); directJavaHash*=0x100000001b3ULL;
+            directJavaHash^=static_cast<uint8_t>(v>>8); directJavaHash*=0x100000001b3ULL;
+        }
+        ++comparisons;
+      }
+    std::ostringstream hashText; hashText<<std::hex<<std::setfill('0')<<std::setw(16)<<directJavaHash;
+    reason=std::to_string(comparisons)+" fused-versus-sequential accumulator comparisons across all four Java update forms; JAVA_FUSED "+std::to_string(comparisons)+" "+hashText.str();
+    return true;
+}
+
+bool verify_input_bucket_cache(std::string& reason) {
+    const std::array<std::string,6> fens={
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/1P1Pp2k/8/4K3/8/8 w - e6 0 1",
+        "r3k2r/P6P/8/8/8/8/p6p/R3K2R w KQkq - 0 1",
+        "4k3/8/8/8/8/8/8/3K3R w - - 0 1",
+        "4k3/8/8/8/8/8/8/5KR1 w G - 0 1"
+    };
+    // Start with a cold cache, then revisit positions in a deliberately mixed
+    // order so each perspective/mirror/bucket entry is reused and diffed.
+    INPUT_BUCKET_CACHE=InputBucketCache{};
+    size_t checks=0;
+    for(int pass=0;pass<4;++pass) for(size_t j=0;j<fens.size();++j) {
+        const size_t i=(pass%2==0)?j:(fens.size()-1-j);
+        Board b; if(!b.set_fen(fens[i])) { reason="Finny-cache fixture parse failed"; return false; }
+        Accumulator cached, fresh; rebuild_accumulator(b,cached);
+        rebuild_perspective_uncached(b,WHITE,fresh.white);
+        rebuild_perspective_uncached(b,BLACK,fresh.black);
+        if(!same_accumulator(cached,fresh)) {
+            reason="cached accumulator differs from uncached rebuild at pass "+std::to_string(pass)+", fixture "+std::to_string(i);
+            INPUT_BUCKET_CACHE=InputBucketCache{}; return false;
+        }
+        ++checks;
+    }
+    INPUT_BUCKET_CACHE=InputBucketCache{};
+    reason=std::to_string(checks)+" cached-vs-uncached refresh comparisons passed across mixed bucket/mirror reuse";
+    return true;
 }
 
 bool verify_accumulator_updates(std::string& reason) {
@@ -1504,6 +1705,67 @@ bool verify_accumulator_updates(std::string& reason) {
         }
     }
     reason="all legal child positions match full NNUE accumulator refresh"; return true;
+}
+
+bool verify_accumulator_sequences(std::string& reason) {
+    const std::array<std::string,7> fens={
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/1P1Pp2k/8/4K3/8/8 w - e6 0 1",
+        "r3k2r/P6P/8/8/8/8/p6p/R3K2R w KQkq - 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+        "4k3/8/8/8/8/8/8/3K3R w H - 0 1",
+        "4k3/8/8/8/8/8/8/5KR1 w G - 0 1"
+    };
+    uint64_t rng=0x6a09e667f3bcc909ULL;
+    auto next_random=[&](){rng^=rng<<13;rng^=rng>>7;rng^=rng<<17;return rng;};
+    size_t totalPlies=0,totalUndos=0;
+    const bool old960=UCI_CHESS960;
+    for(size_t game=0;game<fens.size();++game) {
+        UCI_CHESS960=(game>=5);
+        Board board;
+        if(!board.set_fen(fens[game])) { UCI_CHESS960=old960;reason="sequence fixture FEN parse failed at case "+std::to_string(game);return false; }
+        const uint64_t rootKey=board.key;
+        const auto rootSquares=board.sq;
+        Accumulator root; rebuild_accumulator(board,root);
+        std::vector<Accumulator> stack; stack.push_back(root);
+        std::vector<Undo> undos;
+        const int limit=(game==3?48:72);
+        for(int ply=0;ply<limit;++ply) {
+            auto legal=generate_legal(board);
+            if(legal.empty()) break;
+            Move move=legal[static_cast<size_t>(next_random()%legal.size())];
+            Undo undo=board.do_move(move);
+            Accumulator child; update_accumulator(board,undo,stack.back(),child);
+            Accumulator rebuilt; rebuild_accumulator(board,rebuilt);
+            if(!same_accumulator(child,rebuilt)) {
+                UCI_CHESS960=old960;
+                reason="multi-ply incremental mismatch game "+std::to_string(game)+" ply "+std::to_string(ply+1)+" move "+move_to_uci(move);
+                return false;
+            }
+            if(nnue_forward(child,board.white_to_move?WHITE:BLACK)!=nnue_forward(rebuilt,board.white_to_move?WHITE:BLACK)) {
+                UCI_CHESS960=old960;reason="incremental evaluation mismatch after "+move_to_uci(move);return false;
+            }
+            undos.push_back(undo); stack.push_back(child); ++totalPlies;
+        }
+        while(!undos.empty()) {
+            board.undo_move(undos.back()); undos.pop_back(); stack.pop_back(); ++totalUndos;
+            Accumulator rebuilt; rebuild_accumulator(board,rebuilt);
+            if(!same_accumulator(stack.back(),rebuilt)) {
+                UCI_CHESS960=old960;reason="accumulator stack restoration mismatch during reverse unwind in game "+std::to_string(game);return false;
+            }
+        }
+        Accumulator finalRoot; rebuild_accumulator(board,finalRoot);
+        if(board.key!=rootKey || board.sq!=rootSquares) {
+            UCI_CHESS960=old960;reason="board state was not restored after complete make/unmake sequence";return false;
+        }
+        if(!same_accumulator(stack.back(),finalRoot)) {
+            UCI_CHESS960=old960;reason="root accumulator not restored after complete unwind";return false;
+        }
+    }
+    UCI_CHESS960=old960;
+    reason=std::to_string(totalPlies)+" deterministic legal plies matched full refresh; "+std::to_string(totalUndos)+" reverse unmake steps restored accumulator stack across "+std::to_string(fens.size())+" fixtures";
+    return true;
 }
 
 bool verify_null_move_semantics(std::string& reason) {
@@ -3818,7 +4080,10 @@ class UCIEngine {
         else if(c=="bench"){finish_search();run_bench_once(true);}
         else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<evaluate(board,a)<<std::endl;}
         else if(c=="verify-newgame"){std::string reason;bool ok=verify_newgame_tt_reset(reason);std::cout<<"info string new-game TT reset verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifyfused"){finish_search();std::string reason;bool ok=verify_fused_accumulator_updates(reason);std::cout<<"info string NNUE fused accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifyaccum"){finish_search();std::string reason;bool ok=verify_accumulator_updates(reason);std::cout<<"info string NNUE accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifyaccum-sequences"){finish_search();std::string reason;bool ok=verify_accumulator_sequences(reason);std::cout<<"info string NNUE accumulator sequence verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifybucketcache"){finish_search();std::string reason;bool ok=verify_input_bucket_cache(reason);std::cout<<"info string NNUE input bucket cache verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifynull"){finish_search();std::string reason;bool ok=verify_null_move_semantics(reason);std::cout<<"info string null-move verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifydraw"){finish_search();std::string reason;bool ok=verify_repetition_semantics(reason);std::cout<<"info string repetition verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify960"){finish_search();std::string reason;bool ok=verify_chess960(reason);std::cout<<"info string Chess960 verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
@@ -3833,6 +4098,39 @@ class UCIEngine {
                      <<std::setw(16)<<board.non_pawn_keys[WHITE]<<" "
                      <<std::setw(16)<<board.non_pawn_keys[BLACK]
                      <<std::dec<<std::setfill(' ')<<std::endl;
+        }
+        else if(c=="featuremap"){
+            finish_search();
+            for(int piece=PAWN;piece<=KING;++piece)
+                for(int sq=0;sq<64;++sq)
+                    for(int pieceColour=WHITE;pieceColour<=BLACK;++pieceColour)
+                        for(int perspective=WHITE;perspective<=BLACK;++perspective)
+                            for(int mirror=0;mirror<=1;++mirror)
+                                std::cout<<"FEATURE "<<piece<<" "<<sq<<" "<<pieceColour<<" "<<perspective<<" "<<mirror<<" "
+                                         <<feature_index(piece,sq,pieceColour,perspective,mirror)<<std::endl;
+        }
+        else if(c=="kingstate"){
+            finish_search();
+            for(int perspective=WHITE;perspective<=BLACK;++perspective)
+                for(int king=0;king<64;++king){
+                    const bool mirror=nnue_king_mirror(king);
+                    const int oriented=perspective==WHITE?king:flip_rank(king);
+                    std::cout<<"KINGSTATE "<<perspective<<" "<<king<<" "<<oriented<<" "
+                             <<nnue_king_bucket(king,perspective)<<" "<<static_cast<int>(mirror)<<std::endl;
+                }
+        }
+        else if(c=="kingtransitions"){
+            finish_search();
+            for(int perspective=WHITE;perspective<=BLACK;++perspective)
+                for(int from=0;from<64;++from)
+                    for(int to=0;to<64;++to){
+                        const bool oldMirror=nnue_king_mirror(from),newMirror=nnue_king_mirror(to);
+                        const int oldBucket=nnue_king_bucket(from,perspective),newBucket=nnue_king_bucket(to,perspective);
+                        const bool refresh=nnue_king_refresh_required(from,to,perspective);
+                        std::cout<<"KINGTRANS "<<perspective<<" "<<from<<" "<<to<<" "
+                                 <<oldBucket<<" "<<newBucket<<" "<<static_cast<int>(oldMirror)<<" "
+                                 <<static_cast<int>(newMirror)<<" "<<static_cast<int>(refresh)<<std::endl;
+                    }
         }
         else if(c=="verify-see"){
             finish_search();

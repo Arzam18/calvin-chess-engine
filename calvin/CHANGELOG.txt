@@ -353,3 +353,65 @@ Stage 30 — UCI stop and shutdown lifecycle parity — 17 December 2026
 - Changed native `stop` from a blocking `finish_search()` join to Java-compatible non-blocking cancellation: clear pondering and signal the shared stop flag, then return to the UCI input loop.
 - Kept synchronous `finish_search()` joins for commands that replace board/searcher state (`position`, `setoption`, `ucinewgame`, display/analysis utilities) and for `quit`, preventing concurrent access to mutable engine state and ensuring worker cleanup before process exit.
 - Extended `test-java-uci-command.sh` with `go infinite` → `stop` → `isready` → `quit`; it verifies that input processing continues while the cancelled search completes and emits `bestmove` before shutdown.
+
+Stage 31 — UCI stop/ponder/restart lifecycle regression — 17 December 2026
+- Extended test-java-uci-command.sh with repeated stop, ponderhit followed by stop, and stop-then-restart search scenarios.
+- Verified `readyok` remains responsive during cancellation, active searches publish bestmove before quit, and a replacement depth-1 search starts after the cancelled worker is joined.
+- No production engine behavior changed in this stage; it strengthens regression coverage for the Stage 30 lifecycle implementation.
+
+
+Stage 32 — Java SCReLU arithmetic parity — 17 December 2026
+- Corrected the native NNUE output layer to reproduce Java ShortVector multiplication: clipped activation × output weight wraps to signed 16-bit before widening and multiplying by the activation.
+- Preserved Java 32-bit integer arithmetic at the SCReLU reduction/scaling stages, including wraparound, truncating division, and the absence of a final ±20,000 clamp.
+- Updated both scalar and ARM NEON paths to use the same signed-short intermediate semantics.
+- Added `test-java-screlu.sh` with adversarial synthetic networks covering signed-short overflow and a result above +20,000 cp. Java/native outputs matched exactly on start position and Kiwipete for both fixtures (-244 and +34,962 respectively).
+- `test-java-parallel.sh` passed on rerun: four-position synthetic full-refresh evaluation, 48 incremental child evaluations, accumulator checks, Threads=2/4 result reduction, forced mate, and all four non-zero synthetic evaluation-dependent search diagnostics.
+- These tests use synthetic networks, not the absent official `calvin1024_8b.nnue`; no official-network evaluation or playing-strength claim is made. The ARM NEON source path was updated but no Android NDK/AArch64 execution was performed in this stage.
+
+
+Stage 33 — NNUE accumulator multi-ply make/unmake verification — 17 December 2026
+- Added `verifyaccum-sequences`, a deterministic multi-ply diagnostic that carries the NNUE accumulator stack through legal move sequences, compares every incremental child accumulator against a full refresh, checks evaluation equality, then unwinds every move and verifies board and accumulator restoration.
+- Covered seven standard, tactical, en-passant, promotion/castling and Chess960 fixtures. The deterministic non-zero synthetic-network run checked 480 legal plies and 480 reverse-unmake steps.
+- Added `test-java-accum-sequences.sh`, which creates a temporary deterministic non-zero NNUE sidecar, builds the native engine with warning checks, runs the sequence diagnostic, and removes the fixture.
+- Re-ran the Stage 32 adversarial SCReLU differential: Java/native outputs matched at -244 cp and +34,962 cp.
+- The official `calvin1024_8b.nnue` remains absent. This stage validates native incremental-vs-refresh mechanics using synthetic weights; it is not official-network parity or strength validation. No Android/AArch64 execution was performed.
+
+
+Stage 34 — Java NNUE feature-index parity — 17 December 2026
+- Added a Java oracle that enumerates all NNUE feature-index combinations across six piece types, 64 squares, both piece colours, both king perspectives, and mirrored/unmirrored orientations.
+- Added the debug-only native `featuremap` diagnostic, using the production `feature_index()` function, and compared its complete output against Java.
+- `test-java-feature-index.sh` passed all 3,072 combinations exactly; native compilation passed `-Wall -Wextra -Wpedantic`.
+- This verifies feature-index mapping only. It does not validate official NNUE file loading, king-bucket transitions, mirror-triggered accumulator refresh, or real-network evaluation.
+
+
+Stage 35 — NNUE king-bucket and mirror transition parity — 17 December 2026
+- Added shared native helpers for perspective-oriented king bucket selection, horizontal mirror selection, and the full-refresh decision. Production accumulator rebuild/update paths now use these helpers rather than duplicating the mapping logic.
+- Added debug-only `kingstate` and `kingtransitions` diagnostics backed by those production helpers.
+- Added `JavaKingStateParityDriver.java` and `test-java-king-state.sh`; the Java oracle follows the original `NNUE.kingBucket()` and `NNUE.shouldMirror()` source rules and compares every square for both perspectives plus every old/new square pair.
+- Java/native output matched for 128 king states and all 8,192 perspective/from/to transition combinations. C++ compiled with `-Wall -Wextra -Wpedantic`; the focused script passed.
+- The transition matrix exhaustively validates bucket/mirror refresh decisions, but does not prove real-network Finny-cache parity or execute all legal king/castling transitions through the Java accumulator stack. The official NNUE remains absent; no official-network, Android/AArch64, DroidFish, device or strength claim is made.
+
+Stage 36 — NNUE input-bucket cache / Finny table — 17 December 2026
+- Implemented the Java InputBucketCache strategy in native NNUE refreshes: independent thread-local entries for both perspectives, both mirror orientations, and all eight king buckets.
+- Cached each entry's six piece-type bitboards, white/black occupancy bitboards, and hidden accumulator; full refresh now applies only the added/removed feature deltas from the last board cached for that bucket.
+- Kept an uncached full-rebuild oracle and added `verifybucketcache`, which exercises cold fills and mixed-order cache reuse across 24 comparisons.
+- Added `test-native-input-bucket-cache.sh` and integrated a cache-vs-full-refresh check into `test-native.sh`.
+- Warning-enabled C++17 build passed. With a deterministic non-zero synthetic network, 24 cache comparisons passed, as did 480-ply incremental accumulator parity and 480 reverse-unmake checks.
+- This is native cache-vs-uncached validation, not a direct Java/native accumulator-vector comparison. The official NNUE is absent; Android/AArch64 execution and performance validation remain outstanding.
+
+
+Stage 37 — fused NNUE accumulator update forms — 17 December 2026
+- Ported Java Accumulator.apply()'s four fused update shapes into the native production update path: ADD, ADD_SUB, ADD_SUB_SUB, and ADD_ADD_SUB_SUB.
+- The fused path computes feature indices once per perspective and applies ordered signed-16-bit vector additions/subtractions in one hidden-layer pass; the ARM NEON path uses vaddq_s16/vsubq_s16 and the scalar path uses explicit modulo-16-bit arithmetic.
+- Native move updates map to the Java shapes: quiet/promotion moves use ADD_SUB, captures/en-passant use ADD_SUB_SUB, and castling uses ADD_ADD_SUB_SUB.
+- Added `verifyfused` and `test-native-fused-accumulator.sh`; deterministic non-zero synthetic weights compared the production fused kernel with the sequential ShortVector-equivalent reference for 192 cases spanning all four forms, both perspectives and both mirror states.
+- `test-native-input-bucket-cache.sh`, `test-java-feature-index.sh`, `test-java-king-state.sh`, and `test-java-accum-sequences.sh` passed after the change. One combined invocation timed out during the king-state suite; the king-state and accumulator-sequence scripts were rerun separately and passed.
+- The fused arithmetic differential is a native fused-vs-sequential reference test, not yet a direct Java runtime comparison of every accumulator vector. The official NNUE remains absent; Android NDK/AArch64 compilation and performance are not validated.
+
+
+Stage 38 — direct Java/native fused-accumulator differential — 17 December 2026
+- Added `JavaFusedAccumulatorParityDriver.java`, which calls the original Java `Accumulator.apply()` implementation with deterministic synthetic feature weights and initial accumulator lanes.
+- Added `test-java-fused-accumulator.sh`; it compiles the unchanged Java production tree, runs the Java oracle, builds the native diagnostic with warning flags, and compares a digest covering every hidden-layer lane for 192 cases.
+- Extended native `verifyfused` to emit the matching digest and integrated the direct Java/native test into `test-native.sh`.
+- The direct differential passed for ADD, ADD_SUB, ADD_SUB_SUB and ADD_ADD_SUB_SUB, both perspectives, and both mirror states. The Java test's zero-valued network resource only satisfies `NNUE.NETWORK` static initialization; the tested update weights are independently generated, deterministic, non-zero synthetic arrays.
+- This supersedes Stage 37's limitation that its fused-update test was only native fused-vs-sequential. It does not establish official-network evaluation, full search parity, Android NDK/AArch64 behavior, device performance, or playing strength.

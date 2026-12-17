@@ -65,7 +65,7 @@ They require JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 com
 - UCI options: `Hash`, `Threads`, `Ponder`, `UCI_Chess960`, `Pretty`, plus the 128 tunables exposed by the original Java `EngineConfig.getTunables()` API (129 `Tunable` fields are declared; `AspBetaWideningFactor` is not exposed).
 - UCI commands: `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `ponderhit`, `setoption`, `scoredata`, `pgn`, `san`, `quit`.
 - Search: `depth`, `movetime`, `nodes`, `wtime`/`btime`, `winc`/`binc`, `infinite`, `ponder`, `searchmoves`, and `go perft <depth>`.
-- Diagnostics/utilities: `perft`, `fen`, `pgn`, `san`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verify-newgame`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`, `verify-tunables`, `verify-pretty`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
+- Diagnostics/utilities: `perft`, `fen`, `pgn`, `san`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verify-newgame`, `verifyaccum`, `verifyaccum-sequences`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`, `verify-tunables`, `verify-pretty`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
 - Offline data filter: `calvin data-debugger <input-file> <output-file>`. Stage 23 aligns parsing, filters, append behavior and 10,000-row batch semantics with Java `DataDebugger`; as in the original Java utility, the final incomplete batch is not written. Run `./calvin/test-java-data-debugger.sh` to verify it.
 
 `scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like Java, waits up to 15 seconds for each partition future, propagates partition/batch errors, and cancels/joins workers before abandoning a failed batch. Standard and Pretty-mode start/progress summaries include elapsed time, throughput and estimated remaining time. `./calvin/test-scoredata.sh` covers a full batch, Pretty progress, partition errors and a deterministic test-only timeout branch; the test-only timeout override is not enabled in production builds.
@@ -186,3 +186,41 @@ Each native UCI input line is now executed behind a command-level exception boun
 ### Stage 30 — UCI stop lifecycle
 
 The native UCI `stop` command now signals cancellation without synchronously joining the search worker, matching Java's `handleStop()` control flow. Commands that mutate the board or searcher state, and `quit`, still join the worker before proceeding. The focused UCI regression covers stop followed by `isready` and shutdown.
+
+### Stage 31 — stop, ponderhit and search-restart regression
+
+The UCI lifecycle test now exercises repeated `stop`, `go ponder infinite` followed by `ponderhit` and `stop`, and replacement of a cancelled infinite search with a depth-1 search. Run `bash calvin/test-java-uci-command.sh`. These are control-flow tests with a temporary zero-weight startup network, not NNUE or strength validation.
+
+
+### Stage 32 — NNUE SCReLU arithmetic parity
+
+The native SCReLU output layer now matches Java's signed 16-bit intermediate multiplication, 32-bit integer wrap/scaling, and lack of a final score clamp. Run `bash calvin/test-java-screlu.sh` for adversarial Java/native arithmetic checks (signed-short overflow and an output above +20,000 cp). Run `bash calvin/test-java-parallel.sh` for synthetic evaluation, incremental accumulator, Lazy SMP invariants and bounded search diagnostics. Both use deterministic synthetic networks; the official `calvin1024_8b.nnue` remains absent, so official-network evaluation and strength are not validated.
+
+
+## Stage 33 — multi-ply NNUE accumulator validation
+
+Run `./calvin/test-java-accum-sequences.sh` to generate a temporary deterministic non-zero synthetic network and verify incremental accumulator updates across multi-ply legal move sequences, full-refresh comparisons, evaluation consistency, and reverse-unmake restoration. The script removes its network and test executable automatically. This validates accumulator mechanics only; the official network is still required for official evaluation parity and playing-strength tests.
+
+
+### NNUE port verification (Stage 34)
+
+The native port includes a Java/native feature-index differential test: `bash calvin/test-java-feature-index.sh` compares all 3,072 piece/square/colour/perspective/mirror combinations. This is a mapping-level test and does not replace validation with Calvin's official NNUE network.
+
+
+## Stage 35 NNUE king-state parity
+
+The production accumulator paths now share explicit king-mirror, perspective bucket, and refresh-decision helpers. Run `bash calvin/test-java-king-state.sh` to compare all 128 king-state records and all 8,192 old/new king-square transitions against a Java oracle based on the original NNUE source. The test is host-side and uses a temporary zero network only for native startup; it does not require or validate the official network.
+
+### NNUE input-bucket cache verification
+
+The native port includes a thread-local Finny-style input-bucket cache matching Calvin Java's perspective/mirror/king-bucket separation. Run `bash calvin/test-native-input-bucket-cache.sh` to compare cached refreshes against uncached rebuilds with deterministic synthetic weights and rerun the multi-ply accumulator regression.
+
+
+### Stage 37 — fused NNUE accumulator updates
+
+The move-update path now uses the same four fused update forms as Java `Accumulator.apply()`: ADD, ADD_SUB, ADD_SUB_SUB, and ADD_ADD_SUB_SUB. Run `bash calvin/test-native-fused-accumulator.sh` to compare the fused production kernel against the sequential signed-16-bit reference across all four forms. This test uses deterministic synthetic weights and does not replace official-network or Android/AArch64 validation.
+
+
+### Stage 38 — direct Java/native fused-accumulator differential
+
+`bash calvin/test-java-fused-accumulator.sh` compiles the preserved Java production sources and invokes the actual Java `Accumulator.apply()` methods for all four update forms. It compares a deterministic digest of all 1024 accumulator lanes against the native production fused kernel for 192 cases spanning both perspectives, mirrored/unmirrored indexing, and all four update shapes. The test uses deterministic synthetic feature weights; a valid-sized zero network resource is present only to initialize the Java class, not as an evaluation network. This closes the direct Java-runtime arithmetic comparison for these update forms, but does not validate official NNUE loading, complete search parity, or Android/AArch64 execution.

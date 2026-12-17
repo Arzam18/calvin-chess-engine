@@ -58,6 +58,12 @@ if ! printf 'verifyaccum\nquit\n' | "$BIN" | grep -q 'NNUE accumulator verificat
   echo "FAIL: incremental NNUE accumulator updates" >&2; exit 1
 fi
 echo "PASS: incremental NNUE accumulator updates vs full refresh"
+if ! printf 'verifybucketcache\nquit\n' | "$BIN" | grep -q 'NNUE input bucket cache verification PASS:'; then
+  echo "FAIL: Finny input-bucket cache reuse vs uncached refresh" >&2; exit 1
+fi
+echo "PASS: Finny input-bucket cache reuse vs uncached refresh"
+"$ROOT/test-native-fused-accumulator.sh"
+"$ROOT/test-java-fused-accumulator.sh"
 if ! printf 'position fen 4k3/8/8/8/8/8/8/4K2R w - - 0 1\nverify-newgame\nquit\n' | "$BIN" | grep -q 'new-game TT reset verification PASS'; then
   echo "FAIL: ucinewgame must clear the shared TT and reset board/history" >&2; exit 1
 fi
@@ -101,6 +107,8 @@ if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
   "$ROOT/test-java-perft.sh"
   "$ROOT/test-java-search.sh"
   "$ROOT/test-java-uci-command.sh"
+  "$ROOT/test-java-feature-index.sh"
+  "$ROOT/test-java-king-state.sh"
 else
   echo "SKIP: Java move-generation/search differentials (JDK 17 javac/java not available)"
 fi
