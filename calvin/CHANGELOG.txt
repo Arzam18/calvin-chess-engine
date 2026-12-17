@@ -297,3 +297,12 @@ Stage 23 — DataDebugger Java compatibility — 17 December 2026
 - Preserved append mode, complete 10,000-row writes and Java's unflushed final partial batch.
 - Added test-java-data-debugger.sh covering parsing, filters, batching, append behavior and malformed input.
 - Original Java sources and project build files remain unchanged.
+
+
+Stage 24 — Java FEN parser acceptance parity — 17 December 2026
+- Ported Java FEN parser validation semantics into native `Board::set_fen()`: literal-space splitting, field counts, rank structure, king counts, turn/castling/en-passant syntax and strict non-negative 32-bit counters.
+- Matched Java's missing-counter defaults, empty castling-field acceptance, KQkq rook selection and Shredder-FEN rook-origin behavior.
+- Added `JavaFenParityDriver.java`, `java-fen-differential.cpp`, `fen-reference-corpus.txt` and `test-java-fen.sh`; integrated the differential into `test-native.sh`.
+- Java/C++ parser acceptance matched on 162 fixtures (135 accepted, 27 rejected), including all 126 bundled perft-suite FENs. Warning-clean build and ASan/UBSan parser smoke passed.
+- Movegen (978 positions/4 filters), six-position Zobrist, SAN (138 moves) and PGN (six fixtures) regressions passed after the parser change.
+- This is parser acceptance parity for the checked corpus, not exhaustive FEN serialization parity or full-port completion. Official NNUE, broader search parity, Android/AArch64 and device/strength tests remain open.

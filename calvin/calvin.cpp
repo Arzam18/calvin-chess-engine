@@ -242,68 +242,152 @@ public:
     }
 
     bool set_fen(const std::string& fenText) {
-        std::istringstream in(fenText); std::string placement, stm, cast, epsq; int hm=0, fm=1;
-        if (!(in >> placement >> stm >> cast >> epsq)) return false;
-        in >> hm >> fm;
-        sq.fill(0); int r=7, f=0;
-        for (char c : placement) {
-            if (c == '/') { if (f != 8 || r == 0) return false; --r; f=0; continue; }
-            if (c >= '1' && c <= '8') { f += c-'0'; if (f > 8) return false; continue; }
-            int colour = std::isupper(static_cast<unsigned char>(c)) ? WHITE : BLACK;
-            char q = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            int t = q=='p'?PAWN:q=='n'?KNIGHT:q=='b'?BISHOP:q=='r'?ROOK:q=='q'?QUEEN:q=='k'?KING:-1;
-            if (t < 0 || f >= 8 || r < 0) return false;
-            sq[square(f++,r)] = make_piece(t,colour);
+        // Match Java FEN.parse(String): split on a literal single space, retain
+        // interior empty fields, discard trailing empty fields, and accept 4-6
+        // fields only. istringstream tokenization is deliberately not used
+        // because it would accept tabs and repeated whitespace Java rejects.
+        if (fenText.empty()) return false;
+        std::vector<std::string> parts;
+        size_t begin = 0;
+        for (size_t i = 0; i <= fenText.size(); ++i) {
+            if (i == fenText.size() || fenText[i] == ' ') {
+                parts.push_back(fenText.substr(begin, i - begin));
+                begin = i + 1;
+            }
         }
-        if (r != 0 || f != 8) return false;
-        white_to_move = stm == "w"; rights=0; castle_rook_squares={{NO_SQ,NO_SQ,NO_SQ,NO_SQ}};
-        if(cast!="-"){
-            const int wk=king_square(WHITE), bk=king_square(BLACK);
-            auto findRook=[&](int side,bool kingSide)->int{
-                const int rank=side==WHITE?0:7;
-                const int king=side==WHITE?wk:bk;
-                if(king==NO_SQ||rank_of(king)!=rank) return NO_SQ;
-                int found=NO_SQ;
-                for(int file=0;file<8;++file){
-                    if(kingSide ? file<=file_of(king) : file>=file_of(king)) continue;
-                    const int sqr=square(file,rank);
-                    if(sq[sqr]!=make_piece(ROOK,side)) continue;
-                    if(found==NO_SQ||(kingSide?file>file_of(found):file<file_of(found))) found=sqr;
+        while (!parts.empty() && parts.back().empty()) parts.pop_back();
+        if (parts.size() < 4 || parts.size() > 6) return false;
+
+        const std::string& placement = parts[0];
+        const std::string& stm = parts[1];
+        const std::string& cast = parts[2];
+        const std::string& epsq = parts[3];
+        if (stm != "w" && stm != "b") return false;
+
+        // Java validates exactly eight ranks, no consecutive digits, exactly
+        // eight squares per rank, only legal piece letters, and one king each.
+        int slashCount = static_cast<int>(std::count(placement.begin(), placement.end(), '/'));
+        if (slashCount != 7) return false;
+        std::array<int, 8> rankWidths{};
+        int rankIndex = 0, whiteKings = 0, blackKings = 0;
+        bool previousDigit = false;
+        for (char c : placement) {
+            if (c == '/') {
+                if (rankIndex >= 7 || rankWidths[rankIndex] != 8) return false;
+                ++rankIndex;
+                previousDigit = false;
+                continue;
+            }
+            if (c >= '1' && c <= '8') {
+                if (previousDigit) return false;
+                rankWidths[rankIndex] += c - '0';
+                previousDigit = true;
+            } else {
+                const char lower = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (lower != 'p' && lower != 'n' && lower != 'b' && lower != 'r' && lower != 'q' && lower != 'k') return false;
+                ++rankWidths[rankIndex];
+                previousDigit = false;
+                if (c == 'K') ++whiteKings;
+                if (c == 'k') ++blackKings;
+            }
+            if (rankWidths[rankIndex] > 8) return false;
+        }
+        if (rankIndex != 7 || rankWidths[7] != 8 || whiteKings != 1 || blackKings != 1) return false;
+
+        // These expressions mirror FEN.FenPatterns rather than imposing
+        // additional chess-legality rules.
+        bool sawLower = false;
+        if (cast == "-") {
+            // no rights
+        } else {
+            // Java's castling regex also accepts the empty string because both
+            // character groups use *, so an empty fourth field is source-valid.
+            for (char c : cast) {
+                const bool upper = (c >= 'A' && c <= 'H') || c == 'K' || c == 'Q';
+                const bool lower = (c >= 'a' && c <= 'h') || c == 'k' || c == 'q';
+                if (upper) { if (sawLower) return false; }
+                else if (lower) sawLower = true;
+                else return false;
+            }
+        }
+        if (epsq != "-" && !(epsq.size() == 2 && epsq[0] >= 'a' && epsq[0] <= 'h' && (epsq[1] == '3' || epsq[1] == '6'))) return false;
+
+        auto parse_java_int = [](const std::string& value, int fallback, int& out) {
+            if (value.empty()) { out = fallback; return true; }
+            for (char c : value) if (c < '0' || c > '9') return false;
+            int parsed = 0;
+            auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return false;
+            out = parsed;
+            return true;
+        };
+        int hm = 0, fm = 0;
+        if (parts.size() > 4 && !parse_java_int(parts[4], 0, hm)) return false;
+        if (parts.size() > 5 && !parse_java_int(parts[5], 0, fm)) return false;
+
+        sq.fill(0);
+        int r = 7, f = 0;
+        for (char c : placement) {
+            if (c == '/') { --r; f = 0; continue; }
+            if (c >= '1' && c <= '8') { f += c - '0'; continue; }
+            const int colour = std::isupper(static_cast<unsigned char>(c)) ? WHITE : BLACK;
+            const char q = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            const int type = q=='p'?PAWN:q=='n'?KNIGHT:q=='b'?BISHOP:q=='r'?ROOK:q=='q'?QUEEN:KING;
+            sq[square(f++, r)] = make_piece(type, colour);
+        }
+        white_to_move = stm == "w";
+        rights = 0;
+        castle_rook_squares = {{NO_SQ, NO_SQ, NO_SQ, NO_SQ}};
+        if (cast != "-") {
+            const int wk = king_square(WHITE), bk = king_square(BLACK);
+            auto findJavaRook = [&](int side, bool kingSide) -> int {
+                const int rank = side == WHITE ? 0 : 7;
+                std::vector<int> rooks;
+                for (int file = 0; file < 8; ++file) {
+                    const int candidate = square(file, rank);
+                    if (sq[candidate] == make_piece(ROOK, side)) rooks.push_back(candidate);
                 }
-                return found;
+                if (rooks.empty()) return NO_SQ;
+                return kingSide ? rooks.back() : rooks.front();
             };
-            for(char ch:cast){
-                int idx=-1,rookSq=NO_SQ;
-                if(ch=='K'){idx=CASTLE_WK;rookSq=findRook(WHITE,true);}
-                else if(ch=='Q'){idx=CASTLE_WQ;rookSq=findRook(WHITE,false);}
-                else if(ch=='k'){idx=CASTLE_BK;rookSq=findRook(BLACK,true);}
-                else if(ch=='q'){idx=CASTLE_BQ;rookSq=findRook(BLACK,false);}
-                else if(ch>='A'&&ch<='H'){
-                    if(wk==NO_SQ||rank_of(wk)!=0) return false;
-                    const int file=ch-'A'; if(file==file_of(wk)) return false;
-                    idx=file<file_of(wk)?CASTLE_WQ:CASTLE_WK; rookSq=square(file,0);
-                } else if(ch>='a'&&ch<='h'){
-                    if(bk==NO_SQ||rank_of(bk)!=7) return false;
-                    const int file=ch-'a'; if(file==file_of(bk)) return false;
-                    idx=file<file_of(bk)?CASTLE_BQ:CASTLE_BK; rookSq=square(file,7);
-                } else return false;
-                if(rookSq==NO_SQ||sq[rookSq]!=make_piece(ROOK,idx<2?WHITE:BLACK))return false;
-                castle_rook_squares[idx]=rookSq; rights|=CASTLE_BITS[idx];
+            for (char ch : cast) {
+                int idx = -1, rookSq = NO_SQ;
+                if (ch == 'K') { idx = CASTLE_WK; rookSq = findJavaRook(WHITE, true); }
+                else if (ch == 'Q') { idx = CASTLE_WQ; rookSq = findJavaRook(WHITE, false); }
+                else if (ch == 'k') { idx = CASTLE_BK; rookSq = findJavaRook(BLACK, true); }
+                else if (ch == 'q') { idx = CASTLE_BQ; rookSq = findJavaRook(BLACK, false); }
+                else if (ch >= 'A' && ch <= 'H') {
+                    if (wk == NO_SQ) return false;
+                    const int file = ch - 'A';
+                    idx = file < file_of(wk) ? CASTLE_WQ : CASTLE_WK;
+                    rookSq = square(file, 0);
+                } else if (ch >= 'a' && ch <= 'h') {
+                    if (bk == NO_SQ) return false;
+                    const int file = ch - 'a';
+                    idx = file < file_of(bk) ? CASTLE_BQ : CASTLE_BK;
+                    rookSq = square(file, 7);
+                }
+                if (idx < 0 || rookSq == NO_SQ) return false;
+                // Java's Shredder-FEN branch records the indicated origin even
+                // when no rook occupies it; KQkq uses findRook() and requires
+                // at least one rook on that colour's home rank.
+                if ((ch == 'K' || ch == 'Q' || ch == 'k' || ch == 'q') && rookSq == NO_SQ) return false;
+                castle_rook_squares[idx] = rookSq;
+                rights |= CASTLE_BITS[idx];
             }
         }
         ep = NO_SQ;
         if (epsq != "-") {
             int parsedEp = NO_SQ;
             if (!parse_square(epsq, parsedEp)) return false;
-            // Calvin Java stores only the en-passant file. Its generator derives
-            // the destination rank from the side to move (rank 6 for White,
-            // rank 3 for Black), and FEN parsing intentionally ignores the
-            // input square's rank. Preserve that source behavior here.
+            // Java stores only the file; the rank is derived from side-to-move.
             ep = square(file_of(parsedEp), white_to_move ? 5 : 2);
         }
-        halfmove=std::max(0,hm); fullmove=std::max(1,fm);
-        refresh_key(); key_history.clear(); key_history.push_back(key);
-        move_history.clear(); history_start_fen=fen();
+        halfmove = hm;
+        fullmove = fm;
+        refresh_key();
+        key_history.clear(); key_history.push_back(key);
+        move_history.clear(); history_start_fen = fen();
         return true;
     }
 

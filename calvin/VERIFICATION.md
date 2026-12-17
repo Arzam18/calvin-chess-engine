@@ -541,3 +541,19 @@ No benchmark speed, evaluation parity or playing-strength conclusion is drawn fr
 - Official NNUE was absent; no real-network evaluation, performance, strength, Android NDK, AArch64 or Galaxy A16 result is claimed.
 
 **Stage 23 result:** DataDebugger source-compatibility correction and documented host regression passed. Calvin is not yet a fully verified port.
+
+
+## Stage 24 — FEN parser parity — 17 December 2026
+
+| Check | Result |
+|---|---|
+| `test-java-fen.sh` | PASS — 162 fixtures; 135 accepted and 27 rejected identically; includes all 126 perft-suite FENs |
+| Warning-clean production C++17 build | PASS — `-Wall -Wextra -Wpedantic` |
+| ASan/UBSan FEN parser adapter | PASS — 162 fixtures, no diagnostics |
+| `test-java-movegen.sh` | PASS — 978 positions × 4 filters; 54,405 moves |
+| `test-java-hash.sh` | PASS — six root positions; full/pawn/two non-pawn keys match |
+| `test-java-san.sh` | PASS — 138 legal moves across seven fixtures |
+| `test-java-pgn.sh` | PASS — six fixtures matched exactly; separate rerun after combined timeout |
+| `test-native.sh` end-to-end | NOT RUN — official NNUE sidecar unavailable; shell syntax checked |
+
+The result is limited to Java FEN parser acceptance parity for the checked corpus. It does not prove exhaustive FEN serialization parity, complete search parity, official-network evaluation, Android/AArch64 behavior or device playing strength.

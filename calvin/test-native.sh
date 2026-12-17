@@ -39,17 +39,21 @@ go_perft_output="$(printf 'position startpos\ngo perft 2\nquit\n' | "$BIN")"
 printf '%s\n' "$go_perft_output" | grep -q '^Nodes searched: 400$' || { echo "FAIL: go perft root divide" >&2; exit 1; }
 echo "PASS: go perft root divide"
 filter_in="$(mktemp)"; filter_out="$(mktemp)"
-cat > "$filter_in" <<'DATA'
-fen1 | 100 | 0.5
-fen2 | 1000 | 0.0
-fen3 | -1000 | 1.0
-fen4 | 10000 | 0.5
-fen5 | -500 | 1.0
-DATA
+python3 - "$filter_in" <<'PYDATA'
+import sys
+with open(sys.argv[1], 'w') as f:
+    for i in range(10000): f.write(f"fen{i} | 100 | 0.5\n")
+    f.write("filtered-high | 10000 | 0.5\n")
+    f.write("filtered-result | 1000 | 0.0\n")
+PYDATA
 filter_log="$("$BIN" data-debugger "$filter_in" "$filter_out")"
-[[ "$(wc -l < "$filter_out")" -eq 2 ]] || { echo "FAIL: data-debugger final partial batch/filter" >&2; rm -f "$filter_in" "$filter_out"; exit 1; }
+[[ "$(wc -l < "$filter_out")" -eq 10000 ]] || { echo "FAIL: data-debugger complete-batch/filter semantics" >&2; rm -f "$filter_in" "$filter_out"; exit 1; }
+printf 'tail | 100 | 0.5\n' > "$filter_in"
+: > "$filter_out"
+filter_log="$("$BIN" data-debugger "$filter_in" "$filter_out")"
+[[ "$(wc -l < "$filter_out")" -eq 0 ]] || { echo "FAIL: Java-compatible DataDebugger should not flush a final partial batch" >&2; rm -f "$filter_in" "$filter_out"; exit 1; }
 rm -f "$filter_in" "$filter_out"
-echo "PASS: data-debugger filters and flushes partial batch"
+echo "PASS: data-debugger Java-compatible filters, 10,000-row flush and final partial-batch behavior"
 if ! printf 'verifyaccum\nquit\n' | "$BIN" | grep -q 'NNUE accumulator verification PASS'; then
   echo "FAIL: incremental NNUE accumulator updates" >&2; exit 1
 fi
@@ -91,6 +95,7 @@ fi
 echo "PASS: Java magic rook/bishop tables (107,648 blocker subsets)"
 # Exact Java runtime move-generator differential; independent of NNUE availability.
 if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
+  "$ROOT/test-java-fen.sh"
   "$ROOT/test-java-movegen.sh"
   "$ROOT/test-java-search.sh"
 else

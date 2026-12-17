@@ -737,3 +737,33 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - Official NNUE performance/strength tests and Android/device tests remain unavailable; no synthetic-network performance claim is made.
 
 **Stage 23 decision:** the DataDebugger differences identified against the Java source are corrected and covered by executable regression cases. Calvin remains incomplete; official NNUE, broader search/parallel parity, Android/AArch64 and DroidFish/Galaxy A16 validation remain open. Booot remains on hold.
+
+
+## Stage 24 — Java FEN parser acceptance parity — 17 December 2026
+
+### Source findings and corrections
+
+- Re-inspected the unchanged `src/main/java/com/kelseyde/calvin/utils/notation/FEN.java` and its `FENTest.java` fixtures.
+- Replaced permissive stream tokenization in native `Board::set_fen()` with Java-compatible literal-single-space field splitting, including Java's removal of trailing empty fields and preservation of interior empty fields.
+- Added the source parser's 4–6 field count, eight-rank and eight-square validation, consecutive-digit rejection, allowed piece alphabet, exactly-one-white-and-black-king checks, turn validation, castling-token grammar, en-passant file/rank grammar and strict non-negative signed-32-bit counter parsing.
+- Matched Java's optional halfmove/fullmove defaults of zero. In particular, a missing fullmove field no longer silently becomes one.
+- Matched Java's castling parsing behavior: KQkq selects the outermost rook on the corresponding home rank; Shredder file letters are recorded as rook origins without adding a rook-presence validation that the Java parser does not perform. The Java castling regex's empty-string acceptance is also preserved.
+- The parser continues to store only the en-passant file and derive its internal rank from side-to-move, as established in the earlier move-generation port.
+- Added `JavaFenParityDriver.java`, `java-fen-differential.cpp`, `fen-reference-corpus.txt` and `test-java-fen.sh`. The test includes targeted valid/invalid cases and appends every FEN from the original `perft_suite.epd`.
+- Added the FEN differential to `test-native.sh` when a JDK is available.
+
+### Verification actually run
+
+- `bash calvin/test-java-fen.sh` — **PASS**; 162 Java/C++ accept/reject results matched exactly: 135 accepted, 27 rejected, including all 126 perft-suite FENs.
+- A separate expanded comparison of the same 162 fixtures also matched before the corpus was integrated into the script.
+- Warning-clean production C++17 build with `-Wall -Wextra -Wpedantic` — **PASS**.
+- ASan + UBSan FEN parser adapter over all 162 fixtures — **PASS**, no sanitizer diagnostics.
+- `bash calvin/test-java-movegen.sh` — **PASS**; 978 positions × 4 filters, 3,912 identical records and 54,405 moves.
+- `bash calvin/test-java-hash.sh` — **PASS**; all four 64-bit hash values matched on six root positions.
+- `bash calvin/test-java-san.sh` — **PASS**; 138 legal moves across seven fixtures.
+- `bash calvin/test-java-pgn.sh` — **PASS**; all six fixtures matched exactly. It was rerun separately after a combined test batch exceeded its execution limit.
+- `test-native.sh` was syntax-checked but not run end-to-end in this stage; its production engine test requires a supplied NNUE sidecar.
+
+### Limits and completion decision
+
+This stage establishes FEN parser accept/reject parity for the documented 162-position corpus. It does not establish exhaustive FEN parser equivalence for every possible string, complete FEN object/serialization parity, or complete `FEN.fromBoard()` behavior. Search parity, official NNUE, Android/AArch64, DroidFish/Galaxy A16 and strength validation remain open. Calvin is still incomplete; Booot remains on hold.
