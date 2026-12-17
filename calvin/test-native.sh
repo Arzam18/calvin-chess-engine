@@ -96,6 +96,7 @@ echo "PASS: Java magic rook/bishop tables (107,648 blocker subsets)"
 # Exact Java runtime move-generator differential; independent of NNUE availability.
 if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
   "$ROOT/test-java-fen.sh"
+  "$ROOT/test-java-fen-roundtrip.sh"
   "$ROOT/test-java-movegen.sh"
   "$ROOT/test-java-search.sh"
 else

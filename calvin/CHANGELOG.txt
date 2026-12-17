@@ -306,3 +306,10 @@ Stage 24 — Java FEN parser acceptance parity — 17 December 2026
 - Java/C++ parser acceptance matched on 162 fixtures (135 accepted, 27 rejected), including all 126 bundled perft-suite FENs. Warning-clean build and ASan/UBSan parser smoke passed.
 - Movegen (978 positions/4 filters), six-position Zobrist, SAN (138 moves) and PGN (six fixtures) regressions passed after the parser change.
 - This is parser acceptance parity for the checked corpus, not exhaustive FEN serialization parity or full-port completion. Official NNUE, broader search parity, Android/AArch64 and device/strength tests remain open.
+
+
+Stage 25 — Java FEN.fromBoard() UCI output parity
+- Added Board::fen_for_uci() to reproduce Java's FEN.fromBoard() full-move calculation from moves played since Board construction.
+- Matched Java's side-to-move-derived en-passant target rank in UCI FEN output.
+- Kept internal Board::fen() unchanged to preserve the original root FEN used by PGN history.
+- Added a 9-fixture Java/native round-trip differential and integrated it into test-native.sh.

@@ -415,6 +415,33 @@ public:
         o<<' '<<(ep==NO_SQ?"-":sq_name(ep))<<' '<<halfmove<<' '<<fullmove; return o.str();
     }
 
+    // Java UCI's `fen` command calls FEN.fromBoard(), whose full-move field
+    // is derived from Board.getPly() (moves made since this Board was created),
+    // not from the full-move number parsed from the starting FEN. Keep fen()
+    // unchanged for internal history/PGN preservation and mirror that public
+    // command behavior here.
+    std::string fen_for_uci() const {
+        std::string result = fen();
+        const size_t lastSpace = result.rfind(' ');
+        if (lastSpace == std::string::npos) return result;
+        const size_t previousSpace = result.rfind(' ', lastSpace - 1);
+        if (previousSpace == std::string::npos) return result;
+        result.replace(lastSpace + 1, std::string::npos,
+                       std::to_string(1 + move_history.size() / 2));
+        // FEN.fromBoard() reconstructs the target rank from the side to move:
+        // rank 3 when white is to move and rank 6 when black is to move.
+        // This intentionally mirrors Java's conversion behavior, even though
+        // it differs from the conventional FEN target after a double push.
+        const size_t epEnd = previousSpace;
+        const size_t epStart = result.rfind(' ', epEnd - 1);
+        if (epStart != std::string::npos) {
+            const std::string epText = ep == NO_SQ ? "-" :
+                std::string(1, static_cast<char>('a' + file_of(ep))) + (white_to_move ? "3" : "6");
+            result.replace(epStart + 1, epEnd - epStart - 1, epText);
+        }
+        return result;
+    }
+
     void refresh_key() {
         key=0; pawn_key=0; non_pawn_keys={};
         for(int s=0;s<64;++s) if(sq[s]) {
@@ -3567,7 +3594,7 @@ class UCIEngine {
         else if(c=="quit"){finish_search();quit=true;}
         else if(c=="perft"&&t.size()>1){finish_search();try{run_perft_divide(std::stoi(t[1]));}catch(...){std::cout<<"info string invalid perft depth"<<std::endl;}}
         else if(c=="d"||c=="display"){finish_search();print_display();}
-        else if(c=="fen"){finish_search();std::cout<<board.fen()<<std::endl;}
+        else if(c=="fen"){finish_search();std::cout<<board.fen_for_uci()<<std::endl;}
         else if(c=="pgn"){
             finish_search();
             try { std::cout << board_to_pgn(board) << std::endl; }

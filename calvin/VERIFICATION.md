@@ -557,3 +557,16 @@ No benchmark speed, evaluation parity or playing-strength conclusion is drawn fr
 | `test-native.sh` end-to-end | NOT RUN — official NNUE sidecar unavailable; shell syntax checked |
 
 The result is limited to Java FEN parser acceptance parity for the checked corpus. It does not prove exhaustive FEN serialization parity, complete search parity, official-network evaluation, Android/AArch64 behavior or device playing strength.
+
+
+## Stage 25 — FEN.fromBoard() UCI output parity — 17 December 2026
+
+| Check | Result |
+|---|---|
+| `test-java-fen-roundtrip.sh` | PASS — 9 Java/native FEN.fromBoard output fixtures matched byte-for-byte |
+| `test-java-fen.sh` | PASS — 162 parser acceptance fixtures; 135 accepted and 27 rejected identically |
+| `test-java-pgn.sh` | PASS — all 6 PGN fixtures matched; internal root-FEN preservation retained |
+| `test-java-movegen.sh` | PASS — 978 positions × 4 filters; 54,405 emitted moves |
+| C++ differential adapter warning flags | PASS — `-Wall -Wextra -Wpedantic` |
+
+The new tests establish bounded FEN.fromBoard output compatibility, not exhaustive serialization parity, official-network parity, complete search parity or Android/device strength. `test-native.sh` was updated to include the new FEN round-trip differential when a JDK is available; it was not run end-to-end because the official NNUE sidecar is absent.

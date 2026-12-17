@@ -767,3 +767,25 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 ### Limits and completion decision
 
 This stage establishes FEN parser accept/reject parity for the documented 162-position corpus. It does not establish exhaustive FEN parser equivalence for every possible string, complete FEN object/serialization parity, or complete `FEN.fromBoard()` behavior. Search parity, official NNUE, Android/AArch64, DroidFish/Galaxy A16 and strength validation remain open. Calvin is still incomplete; Booot remains on hold.
+
+
+## Stage 25 — Java FEN.fromBoard() UCI-output parity — 17 December 2026
+
+### Source finding and correction
+
+- Re-inspected the unchanged `FEN.fromBoard(Board)` implementation and `UCI.handleFen()`. The Java `fen` command serializes the current board through `FEN.fromBoard()`, which derives the full-move field from `Board.getPly()` (`1 + ply / 2`) rather than preserving the full-move number parsed from the root FEN.
+- Java also derives the en-passant target rank from side-to-move in `toEnPassantSquare()`: rank 3 when White is to move and rank 6 when Black is to move. This is the source's observable conversion behavior, even where it differs from conventional FEN target-rank expectations.
+- Added `Board::fen_for_uci()` and routed the native `fen` command through it. The existing `Board::fen()` remains unchanged for internal history-start-FEN and PGN preservation; the compatibility behavior is confined to the public UCI FEN output.
+- Added `JavaFenRoundTripParityDriver.java`, `java-fen-roundtrip-differential.cpp`, `fen-roundtrip-reference-corpus.txt` and `test-java-fen-roundtrip.sh`. Integrated the new differential into `test-native.sh` when a JDK is available.
+
+### Verification actually run
+
+- `bash calvin/test-java-fen-roundtrip.sh` — **PASS**; 9 Java/native FEN.fromBoard output fixtures, including root FENs with non-default full-move numbers, one/two/four played plies, black-to-move roots, en-passant states and a middlegame. The initial run exposed en-passant rank mismatches; after the correction all 9 records matched byte-for-byte.
+- `bash calvin/test-java-fen.sh` — **PASS**; 162 parser acceptance fixtures, 135 accepted and 27 rejected identically.
+- `bash calvin/test-java-pgn.sh` — **PASS**; all 6 PGN fixtures matched exactly, confirming that internal history-start-FEN preservation was not changed by the UCI serialization adjustment.
+- `bash calvin/test-java-movegen.sh` — **PASS**; 978 positions × 4 filters, 3,912 identical result records and 54,405 emitted moves.
+- The round-trip adapter compiled with `-Wall -Wextra -Wpedantic`; no compiler warnings beyond the Java incubator-module notices.
+
+### Limits and completion decision
+
+This closes the identified Java `FEN.fromBoard()` behavior for the public UCI `fen` command on the 9 documented fixtures. It does not establish exhaustive serialization parity across every board state or all Chess960 edge cases. Search/parallel-search parity, official NNUE validation, Android/AArch64, DroidFish/Galaxy A16 and playing-strength validation remain open. Calvin remains incomplete; Booot remains on hold.

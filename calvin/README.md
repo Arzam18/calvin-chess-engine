@@ -156,3 +156,8 @@ Stage 22 corrected the native benchmark's measurement window and aggregate NPS i
 ## Stage 24 — Java FEN parser compatibility
 
 Native FEN parsing now follows the original Java parser's validation behavior for field splitting/count, rank structure, king counts, turn, castling rights, en-passant syntax and numeric counters. It preserves Java's accepted empty castling field and its Shredder-FEN rook-origin handling. Run `./calvin/test-java-fen.sh` to compare the native parser with the unchanged Java runtime on targeted valid/invalid inputs plus every FEN in `src/test/resources/perft_suite.epd` (162 fixtures in the current corpus). This is a checked-corpus accept/reject differential, not exhaustive proof of all FEN serialization behavior.
+
+
+## Stage 25 — Java FEN round-trip output
+
+The native UCI `fen` command now matches the unchanged Java `FEN.fromBoard()` conversion for the tested cases. In particular, its full-move field follows the number of moves made since the current Board was created, and its en-passant target rank is derived from side-to-move exactly as Java does. Internal `Board::fen()` remains unchanged so the starting FEN retained for PGN history is preserved. Run `./calvin/test-java-fen-roundtrip.sh` for the 9-case Java/native differential; the existing parser-acceptance suite remains `./calvin/test-java-fen.sh`. This is bounded output parity, not exhaustive FEN serialization proof.
