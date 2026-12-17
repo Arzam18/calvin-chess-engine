@@ -317,3 +317,16 @@ Stage 25 — Java FEN.fromBoard() UCI output parity
 Stage 26 — Perft compatibility
 - Matched Java's depth-one output (total only), sorted root divide output for deeper runs, and removed the silent depth-10 clamp.
 - Added a 15-case Java/native Perft differential across five standard/variant positions and depths 1–3.
+
+
+Stage 27 — UCI command parsing and option behavior — 17 December 2026
+
+- Audited the original `UCICommand`, `UCICommandType`, `UCI`, `Engine.setPosition()`, `EngineConfig.setTunable()` and `SearchLimits` behavior against the native command handler.
+- Made native command dispatch case-insensitive, matching `UCICommandType.parse()`, while keeping argument labels and option names case-sensitive like Java.
+- Replaced permissive `std::stoi` prefix parsing in go limits with strict signed 32-bit parsing. Invalid numeric suffixes no longer get accepted as a valid prefix; positive-only `perft`, `movetime`, `nodes` and `depth` behavior follows the Java sentinel/activation checks.
+- Corrected `position` parsing so `startpos` takes precedence if present, FEN tokens are collected through the first `moves` label, moves are applied from the first `moves` label, and a missing position specifier reports the Java-style error and resets to start position.
+- Corrected built-in option parsing: names are exact/case-sensitive, Boolean.parseBoolean semantics accept only case-insensitive `true` (not `1`), tunable integer parsing is strict, and numeric -1 remains the missing-value sentinel.
+- Added Java UCI parser oracle coverage and native command integration tests for case-insensitive dispatch, strict numeric values, positive perft, position precedence, built-in booleans, exact option names, unknown commands and the original ShredderChess barbeque easter egg.
+- Added `help` output corresponding to the original Java command reference.
+- No Java production source, Java tests, `pom.xml`, `LICENSE`, engine identity or official NNUE was modified. The temporary zero-weight NNUE in the regression test only enables process startup; no evaluation/search-strength claim is implied.
+- Remaining UCI caveats: the native tokenizer still follows conventional whitespace tokenization rather than reproducing Java `String.split(" ")` empty-token quirks, and native error stack traces are not byte-for-byte Java exception output. These are not claimed as exact parser parity.

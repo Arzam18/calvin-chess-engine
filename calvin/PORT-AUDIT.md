@@ -1,9 +1,9 @@
-# Calvin 6.1.1 — Native Port Audit (Stage 26 current)
+# Calvin 6.1.1 — Native Port Audit (Stage 27 current)
 
-**Audit date:** 15 December 2026  
+**Audit date:** 17 December 2026  
 **Reference archive:** `calvin-chess-engine-main.zip`  
 **Native source layout:** flat `calvin/` directory; original Java project retained unchanged.  
-**Current milestone:** Stage 23. Stages 21–22 added scorer timeout/progress parity and Bench timing parity; Stage 23 now aligns the standalone `DataDebugger` filter with the original Java parsing, filtering, append and batch-flush behavior. The new Stage 23 tests pass on the host. These bounded checks do not establish universal search/parallel equivalence, official-network parity or playing-strength equivalence.
+**Current milestone:** Stage 27. Stages 21–26 added scorer timeout/progress, Bench timing, DataDebugger, FEN parse/round-trip, and Perft output compatibility; Stage 27 audits UCI command parsing, option handling, and position/go argument behavior. The Stage 27 UCI parser/command regression and the listed FEN, move-generation, Perft, SAN, PGN and bounded search differentials pass on the host. These bounded checks do not establish universal search/parallel equivalence, official-network parity or playing-strength equivalence.
 
 ## 1. Reference-source inventory
 
@@ -810,3 +810,14 @@ This closes the identified Java `FEN.fromBoard()` behavior for the public UCI `f
 ### Limits and completion decision
 
 This closes the tested `go perft` output and root-divide behavior. The 15-case corpus is not exhaustive and does not establish all perft-depth performance characteristics. Search/parallel-search parity, official NNUE validation, Android/AArch64 build and device testing remain open. Calvin is not yet a complete port; Booot remains on hold.
+
+
+## Stage 27 — UCI command and option parsing parity
+
+The native command handler now lowercases only the command verb, matching `UCICommandType.parse()`; argument labels and tunable names remain exact/case-sensitive. Numeric parsing for go limits now requires a complete signed 32-bit integer rather than accepting a `std::stoi` numeric prefix. `perft`, `movetime`, `nodes` and `depth` activate only for positive values, consistent with the Java `GoCommand` predicates and `SearchLimits` checks.
+
+`position` now follows the Java parser's token-label precedence: `startpos` wins if present, otherwise the FEN starts after the first `fen` label and ends before the first `moves` label; the move list starts after the first `moves` label. If neither position selector exists, native reports the Java-style invalid-position message and resets to start position.
+
+Built-in option names are exact/case-sensitive. Boolean values match `Boolean.parseBoolean` (`true`, case-insensitive, is the only true value); numeric `1` is false. Tunable values require complete integer parsing, and parsed `-1` is treated as the Java missing-value sentinel. The native handler also now reports unknown commands, supports Java's `dont` barbeque easter egg, and prints the source Java help text.
+
+Run `bash calvin/test-java-uci-command.sh` for Java `UCICommand` parser expectations and native end-to-end command checks. This is bounded behavior coverage, not complete UCI byte-for-byte equivalence: native whitespace tokenization intentionally remains conventional rather than emulating Java's literal-space `String.split(" ")` empty-token edge cases, and native errors do not reproduce Java stack traces. The temporary zero-weight network in this script is startup-only and does not validate NNUE output or playing strength.

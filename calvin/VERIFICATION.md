@@ -580,3 +580,27 @@ The new tests establish bounded FEN.fromBoard output compatibility, not exhausti
 - Temporary all-zero network fixtures were used only to initialize Java/native UCI engines for the test and were deleted with the temporary directory. No NNUE evaluation or strength claim is implied.
 
 Stage 26 closes only the tested Perft utility output behavior. Search parity, official NNUE validation, Android/AArch64 and device validation remain outstanding.
+
+
+## Stage 27 — UCI command parsing and option behavior
+
+| Check | Result |
+|---|---|
+| `test-java-uci-command.sh` | PASS — Java parser expectations plus native UCI dispatch/option/position regressions |
+| `test-java-perft.sh` | PASS — 15 Java/native output cases |
+| `test-java-fen.sh` | PASS — 162 parser acceptance fixtures |
+| `test-java-fen-roundtrip.sh` | PASS — 9 FEN serialization fixtures |
+| `test-java-movegen.sh` | PASS — 978 positions × 4 filters; 54,405 emitted moves |
+| `test-java-san.sh` | PASS — 138 moves across 7 fixtures |
+| `test-java-pgn.sh` | PASS — 6 fixtures |
+| `test-java-search.sh` | PASS — 8 positions, 48 depth results and root-move node counts (zero-weight NNUE mechanics only) |
+| Java command dispatch | PASS — mixed-case command verb resolves to `IS_READY` |
+| Integer parsing | PASS — `12abc` rejected, signed `+12` accepted; native tunable values reject suffixes and numeric -1 sentinel |
+| Boolean parsing | PASS — `1` is false; `TRUE` is true |
+| Position selection | PASS — `startpos` precedence, FEN/moves label behavior and invalid-position reset covered |
+| Built-in option names | PASS — exact case-sensitive option lookup |
+| Unknown/easter-egg commands | PASS — unknown command reporting and original barbeque response |
+| Positive `go perft` | PASS — start-position depth 2 returns 400 nodes |
+| Warning-enabled C++17 build | PASS — `-Wall -Wextra -Wpedantic` |
+
+The test uses a temporary zero-weight NNUE file solely to permit native engine startup; it does not exercise evaluation or claim search/strength parity. Native tokenization still collapses general whitespace rather than reproducing Java `String.split(" ")` empty-token quirks, and exception stack-trace output is not byte-identical. Full UCI equivalence remains unclaimed. A combined Stage 27 rerun of `test-java-tunables.sh` timed out during its minimum-boundary update phase after the metadata/derived SEE/LMR checks; the previous Stage 17 complete pass remains historical evidence, not a fresh Stage 27 pass. The Stage 27 command regression independently covers malformed numeric values and the `-1` sentinel. The complete `test-native.sh` wrapper was not run end-to-end.

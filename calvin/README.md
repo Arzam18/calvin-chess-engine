@@ -166,3 +166,10 @@ The native UCI `fen` command now matches the unchanged Java `FEN.fromBoard()` co
 ### Stage 26 Perft compatibility
 
 The native `go perft` output now follows Java's `Perft` utility on the checked-in differential corpus: depth one emits only the total, deeper runs emit UCI-sorted root divide rows, and positive depths are not silently capped at ten. Run `bash calvin/test-java-perft.sh` for the Java/native check.
+
+
+## Stage 27 — UCI command handling
+
+Native UCI dispatch is case-insensitive for command verbs, while option labels and tunable names remain case-sensitive. Go numeric arguments require complete signed 32-bit values; positive-only limits activate as they do in Java. `position` follows Java's `startpos` precedence and FEN/moves label handling. Built-in booleans follow `Boolean.parseBoolean` (`1` is false), and tunable `-1` remains the missing-value sentinel. Unknown commands, the Java `dont` easter egg, and the `help` reference are handled.
+
+Run `bash calvin/test-java-uci-command.sh` for the parser/command regression. This does not claim byte-for-byte UCI equivalence: native whitespace tokenization and exception stack traces differ from Java's implementation.

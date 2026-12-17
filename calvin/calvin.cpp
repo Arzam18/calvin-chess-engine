@@ -26,6 +26,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <stdexcept>
@@ -3285,15 +3286,54 @@ class UCIEngine {
     }
     static std::vector<std::string> split(const std::string& s){std::istringstream in(s);std::vector<std::string> v;std::string x;while(in>>x)v.push_back(x);return v;}
     void set_position(const std::vector<std::string>& t){
-        finish_search();if(t.size()<2)return;size_t i=1;
-        if(t[i]=="startpos"){board.set_startpos();++i;}
-        else if(t[i]=="fen"){
-            ++i;std::string fen;int n=0;while(i<t.size()&&t[i]!="moves"&&n<6){if(n)fen+=' ';fen+=t[i++];++n;}
-            Board candidate;if(!candidate.set_fen(fen)){std::cout<<"info string error: invalid FEN"<<std::endl;return;}board=std::move(candidate);
-        } else return;
-        if(i<t.size()&&t[i]=="moves"){++i;for(;i<t.size();++i){auto moves=generate_legal(board);const std::string u=t[i];auto it=std::find_if(moves.begin(),moves.end(),[&](Move m){return move_to_uci(m)==u;});if(it==moves.end()){std::cout<<"info string illegal move in position: "<<u<<std::endl;break;}board.do_move(*it);}}
+        finish_search();
+        const auto startIt=std::find(t.begin(),t.end(),"startpos");
+        const auto fenIt=std::find(t.begin(),t.end(),"fen");
+        const auto movesIt=std::find(t.begin(),t.end(),"moves");
+        if(startIt!=t.end()){
+            // Java PositionCommand.parse() gives startpos precedence even if a
+            // separate "fen" token is also present in the command.
+            board.set_startpos();
+        }else if(fenIt!=t.end()){
+            const size_t begin=static_cast<size_t>(std::distance(t.begin(),fenIt))+1;
+            const size_t end=movesIt==t.end()?t.size():static_cast<size_t>(std::distance(t.begin(),movesIt));
+            if(begin>=end){std::cout<<"info string error: missing FEN after fen label"<<std::endl;return;}
+            std::string fen;
+            for(size_t i=begin;i<end;++i){if(i>begin)fen+=' ';fen+=t[i];}
+            Board candidate;
+            if(!candidate.set_fen(fen)){std::cout<<"info string error: invalid FEN"<<std::endl;return;}
+            board=std::move(candidate);
+        }else{
+            std::cout<<"info error invalid position command; expecting 'startpos' or 'fen'."<<std::endl;
+            board.set_startpos();
+        }
+        if(movesIt!=t.end()){
+            const size_t begin=static_cast<size_t>(std::distance(t.begin(),movesIt))+1;
+            for(size_t i=begin;i<t.size();++i){
+                const std::string& u=t[i];
+                auto moves=generate_legal(board);
+                auto it=std::find_if(moves.begin(),moves.end(),[&](Move m){return move_to_uci(m)==u;});
+                if(it==moves.end()){std::cout<<"info string illegal move in position: "<<u<<std::endl;break;}
+                board.do_move(*it);
+            }
+        }
     }
-    int parse_int(const std::vector<std::string>& t,size_t& i,int fallback=0){if(i+1<t.size()){try{return std::stoi(t[++i]);}catch(...){}}return fallback;}
+    static int parse_int_value(const std::string& value,int fallback){
+        if(value.empty())return fallback;
+        errno=0;char* end=nullptr;
+        const long parsed=std::strtol(value.c_str(),&end,10);
+        if(errno==ERANGE||end==value.c_str()||*end!='\0'||parsed<std::numeric_limits<int>::min()||parsed>std::numeric_limits<int>::max())return fallback;
+        return static_cast<int>(parsed);
+    }
+    int parse_int(const std::vector<std::string>& t,size_t& i,int fallback=0){
+        if(i+1>=t.size())return fallback;
+        return parse_int_value(t[++i],fallback);
+    }
+    static int parse_int_label(const std::vector<std::string>& t,const std::string& label,int fallback){
+        const auto it=std::find(t.begin(),t.end(),label);
+        if(it==t.end()||std::next(it)==t.end())return fallback;
+        return parse_int_value(*std::next(it),fallback);
+    }
     void run_perft_divide(int depth){
         if(depth<1)throw std::invalid_argument("perft depth must be positive");
         auto moves=generate_legal(board);
@@ -3316,32 +3356,29 @@ class UCIEngine {
     }
     void go(const std::vector<std::string>& t) {
         finish_search();
-        for(size_t i=1;i+1<t.size();++i)if(t[i]=="perft"){try{run_perft_divide(std::stoi(t[i+1]));}catch(...){std::cout<<"info string invalid perft depth"<<std::endl;}return;}
+        const int noValue=std::numeric_limits<int>::min();
+        const int perftDepth=parse_int_label(t,"perft",noValue);
+        if(perftDepth>0){try{run_perft_divide(perftDepth);}catch(...){std::cout<<"info string invalid perft depth"<<std::endl;}return;}
         SearchLimits lim;
-        int64_t wtime = -1, btime = -1, winc = 0, binc = 0;
-        bool hasClocks = false;
-        bool ponderCommand = false;
-        for (size_t i = 1; i < t.size(); ++i) {
-            if (t[i] == "depth") lim.depth = std::clamp(parse_int(t, i, MAX_PLY), 1, MAX_PLY);
-            else if (t[i] == "movetime") {
-                const int64_t ms = std::max<int64_t>(1, parse_int(t, i, 1));
-                lim.softTimeMs = ms;
-                lim.hardTimeMs = ms;
-            }
-            else if (t[i] == "nodes") lim.nodeLimit = static_cast<uint64_t>(std::max(1, parse_int(t, i, 1)));
-            else if (t[i] == "wtime") { wtime = parse_int(t, i); hasClocks = true; }
-            else if (t[i] == "btime") { btime = parse_int(t, i); hasClocks = true; }
-            else if (t[i] == "winc") winc = parse_int(t, i);
-            else if (t[i] == "binc") binc = parse_int(t, i);
-            else if (t[i] == "infinite") lim.infinite = true;
-            else if (t[i] == "ponder") ponderCommand = true;
-            else if (t[i] == "searchmoves") {
-                for (++i; i < t.size(); ++i) {
-                    auto ms = generate_legal(board);
-                    auto it = std::find_if(ms.begin(), ms.end(), [&](Move m) { return move_to_uci(m) == t[i]; });
-                    if (it != ms.end()) lim.searchMoves.push_back(*it);
-                }
-                break;
+        const int depth=parse_int_label(t,"depth",noValue);
+        if(depth>0)lim.depth=std::min(depth,MAX_PLY);
+        const int movetime=parse_int_label(t,"movetime",noValue);
+        if(movetime>0){lim.softTimeMs=movetime;lim.hardTimeMs=movetime;}
+        const int nodes=parse_int_label(t,"nodes",noValue);
+        if(nodes>0)lim.nodeLimit=static_cast<uint64_t>(nodes);
+        const int wtime=parse_int_label(t,"wtime",noValue);
+        const int btime=parse_int_label(t,"btime",noValue);
+        const int winc=parse_int_label(t,"winc",noValue);
+        const int binc=parse_int_label(t,"binc",noValue);
+        const bool hasClocks=wtime>noValue&&btime>noValue;
+        const bool ponderCommand=std::find(t.begin(),t.end(),"ponder")!=t.end();
+        lim.infinite=std::find(t.begin(),t.end(),"infinite")!=t.end();
+        const auto searchMovesIt=std::find(t.begin(),t.end(),"searchmoves");
+        if(searchMovesIt!=t.end()){
+            for(auto it=std::next(searchMovesIt);it!=t.end();++it){
+                const auto legal=generate_legal(board);
+                const auto moveIt=std::find_if(legal.begin(),legal.end(),[&](Move m){return move_to_uci(m)==*it;});
+                if(moveIt!=legal.end())lim.searchMoves.push_back(*moveIt);
             }
         }
         if (lim.hardTimeMs < 0 && hasClocks) {
@@ -3351,7 +3388,7 @@ class UCIEngine {
             // SoftTimeFactor=66, HardTimeFactor=199. Unlike a fixed 1/30 budget,
             // this keeps the native clock allocation aligned with Calvin Java.
             if (remaining <= 0) remaining = 1000;
-            increment = std::max<int64_t>(0, increment);
+            if (increment < 0) increment = 0;
             const int64_t base = remaining * tunable_value("TimeFactor",6) / 100 + increment * tunable_value("IncrementFactor",80) / 100;
             lim.softTimeMs = std::max<int64_t>(1, base * tunable_value("SoftTimeFactor",66) / 100);
             lim.hardTimeMs = std::max<int64_t>(1, base * tunable_value("HardTimeFactor",199) / 100);
@@ -3535,31 +3572,71 @@ class UCIEngine {
         std::cout<<"info string score data complete"<<std::endl;
     }
     void set_option(const std::vector<std::string>& t){
-        std::string name,value;bool inValue=false;
-        for(size_t i=2;i<t.size();++i){if(t[i]=="name")continue;if(t[i]=="value"){inValue=true;continue;}if(inValue){if(!value.empty())value+=' ';value+=t[i];}else{if(!name.empty())name+=' ';name+=t[i];}}
-        const std::string normalized=lower_ascii(name);
-        if(normalized=="hash"){try{int n=std::stoi(value);if(n<1||n>1024){std::cout<<"info string hash size out of range"<<std::endl;return;}hashMb=n;tt.resize(hashMb);rebuild_searchers();std::cout<<"info string Hash "<<hashMb<<std::endl;}catch(...){}}
-        else if(normalized=="threads"){try{int n=std::stoi(value);if(n<1||n>512){std::cout<<"info string thread count out of range"<<std::endl;return;}threads=n;rebuild_searchers();std::cout<<"info string Threads "<<threads<<std::endl;}catch(...){}}
-        else if(normalized=="uci_chess960"){UCI_CHESS960=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string UCI_Chess960 "<<(UCI_CHESS960?"true":"false")<<std::endl;}
-        else if(normalized=="ponder"){ponderEnabled=(lower_ascii(value)=="true"||value=="1");std::cout<<"info string Ponder "<<(ponderEnabled?"true":"false")<<std::endl;}
-        else if(normalized=="pretty"){prettyEnabled=(lower_ascii(value)=="true"||value=="1");UCI_PRETTY_ENABLED.store(prettyEnabled,std::memory_order_relaxed);std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
-        else if(auto* tunable=find_tunable(name)){
-            try{
-                size_t parsed=0;
-                const int n=std::stoi(value,&parsed);
-                if(parsed!=value.size()||n==-1){
-                    std::cout<<"info error missing required option value"<<std::endl;
-                    return;
-                }
-                // Match EngineConfig.setTunable(): report an out-of-range value,
-                // but still assign it. The Java implementation intentionally
-                // continues after its range warning.
-                if(n<tunable->min||n>tunable->max)
-                    std::cout<<"info error value "<<n<<" is out of range for option "<<name<<std::endl;
-                tunable->value=n;
-                std::cout<<"info string "<<name<<" "<<n<<std::endl;
-            }catch(...){std::cout<<"info error missing required option value"<<std::endl;}
-        } else std::cout<<"info string no option found with name "<<name<<std::endl;
+        auto get_after=[&](const std::string& label)->std::optional<std::string>{
+            const auto it=std::find(t.begin(),t.end(),label);
+            if(it==t.end()||std::next(it)==t.end())return std::nullopt;
+            return *std::next(it);
+        };
+        const auto nameValue=get_after("name");
+        if(!nameValue||nameValue->empty()){
+            std::cout<<"info error missing required option name"<<std::endl;return;
+        }
+        const std::string& name=*nameValue;
+        const auto valueValue=get_after("value");
+        if(name=="Hash"||name=="Threads"){
+            if(!valueValue){std::cout<<"info error missing required option value"<<std::endl;return;}
+            size_t used=0;int n=0;
+            try{n=std::stoi(*valueValue,&used);if(used!=valueValue->size())throw std::invalid_argument("trailing characters");}
+            catch(...){std::cout<<"info error invalid value for option "<<name<<": "<<*valueValue<<std::endl;return;}
+            if(name=="Hash"){
+                if(n<1||n>1024){std::cout<<"hash size "<<n<<" not in valid range 1 - 1024"<<std::endl;return;}
+                hashMb=n;tt.resize(hashMb);rebuild_searchers();std::cout<<"info string Hash "<<hashMb<<std::endl;
+            }else{
+                if(n<1||n>512){std::cout<<"thread count "<<n<<" not in valid range 1 - 512"<<std::endl;return;}
+                threads=n;rebuild_searchers();std::cout<<"info string Threads "<<threads<<std::endl;
+            }
+            return;
+        }
+        if(name=="Ponder"||name=="Pretty"||name=="UCI_Chess960"){
+            if(!valueValue){std::cout<<"info error missing required option value"<<std::endl;return;}
+            const bool enabled=lower_ascii(*valueValue)=="true";
+            if(name=="Ponder"){ponderEnabled=enabled;std::cout<<"info string Ponder "<<(enabled?"true":"false")<<std::endl;}
+            else if(name=="Pretty"){prettyEnabled=enabled;UCI_PRETTY_ENABLED.store(enabled,std::memory_order_relaxed);std::cout<<"info string Pretty "<<(enabled?"true":"false")<<std::endl;}
+            else{UCI_CHESS960=enabled;std::cout<<"info string UCI_Chess960 "<<(enabled?"true":"false")<<std::endl;}
+            return;
+        }
+        if(!valueValue){
+            std::cout<<"info error missing required option value"<<std::endl;return;
+        }
+        size_t used=0;int n=0;
+        try{n=std::stoi(*valueValue,&used);if(used!=valueValue->size())throw std::invalid_argument("trailing characters");}
+        catch(...){std::cout<<"info error missing required option value"<<std::endl;return;}
+        if(n==-1){std::cout<<"info error missing required option value"<<std::endl;return;}
+        if(auto* tunable=find_tunable(name)){
+            if(n<tunable->min||n>tunable->max)
+                std::cout<<"info error value "<<n<<" is out of range for option "<<name<<std::endl;
+            tunable->value=n;
+            std::cout<<"info string "<<name<<" "<<n<<std::endl;
+            return;
+        }
+        std::cout<<"info error no option found with name "<<name<<std::endl;
+    }
+    bool verify_uci_parser(std::string& reason){
+        const int missing=std::numeric_limits<int>::min();
+        const std::vector<std::string> malformed={"go","depth","12abc"};
+        const std::vector<std::string> signedValue={"go","depth","+12"};
+        const std::vector<std::string> zeroPerft={"go","perft","0"};
+        const std::vector<std::string> positivePerft={"go","perft","2"};
+        const std::vector<std::string> independent={"go","depth","wtime","1500","btime","1000"};
+        if(parse_int_label(malformed,"depth",missing)!=missing){reason="numeric-prefix parsing was accepted";return false;}
+        if(parse_int_label(signedValue,"depth",missing)!=12){reason="signed Integer.parseInt value was rejected";return false;}
+        if(parse_int_label(zeroPerft,"perft",missing)>0){reason="zero perft incorrectly activates perft mode";return false;}
+        if(parse_int_label(positivePerft,"perft",missing)!=2){reason="positive perft depth was not parsed";return false;}
+        if(parse_int_label(independent,"depth",missing)!=missing
+           ||parse_int_label(independent,"wtime",missing)!=1500
+           ||parse_int_label(independent,"btime",missing)!=1000){reason="one malformed/missing field interfered with another label lookup";return false;}
+        reason="strict signed integers, positive-only perft and independent Java-style label lookup";
+        return true;
     }
     void print_display(){
         for(int rank=7;rank>=0;--rank){std::cout<<" +---+---+---+---+---+---+---+---+\n";for(int file=0;file<8;++file){int pc=board.sq[square(file,rank)];char c=' ';if(pc){static const char letters[]=" PNBRQK";c=letters[type_of(pc)+1];if(colour_of(pc)==BLACK)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));}std::cout<<" | "<<c;}std::cout<<" | "<<(rank+1)<<"\n";}
@@ -3594,9 +3671,51 @@ class UCIEngine {
                              <<lmr_table_reduction(capture!=0,depth,moveCount)<<std::endl;
     }
 
-    void command(const std::string& line){auto t=split(line);if(t.empty())return;const std::string& c=t[0];
+    void print_help(){
+        std::cout<<"\n"
+                 <<"the following commands are available:\n"
+                 <<"uci            -- print engine info\n"
+                 <<"isready        -- check if engine is ready\n"
+                 <<"setoption      -- set engine options (type 'uci' to see the available options'\n"
+                 <<"                   args:\n"
+                 <<"                       -- name: the name of the option to change\n"
+                 <<"                       -- value: the new value for the option\n"
+                 <<"ucinewgame     -- clear the board and set up a new game\n"
+                 <<"position       -- set up the board position\n"
+                 <<"                   args:\n"
+                 <<"                       -- startpos: set up the starting position\n"
+                 <<"                          OR\n"
+                 <<"                       -- fen: supply the position in FEN string format\n"
+                 <<"                       -- moves: the moves played from the supplied position\n"
+                 <<"go             -- start searching for the best move\n"
+                 <<"                   args:\n"
+                 <<"                       -- movetime: the time to spend searching in milliseconds\n"
+                 <<"                          OR\n"
+                 <<"                       -- wtime: white time remaining in milliseconds\n"
+                 <<"                       -- btime: black time remaining in milliseconds\n"
+                 <<"                       -- winc: white increment in milliseconds\n"
+                 <<"                       -- binc: black increment in milliseconds\n"
+                 <<"                       -- nodes: max nodes to search\n"
+                 <<"                       -- depth: max depth to search\n"
+                 <<"                          OR \n"
+                 <<"                       -- perft <depth>: run a perft test to the specified depth\n"
+                 <<"stop           -- stop searching and return the best move\n"
+                 <<"display / d    -- display the current board state\n"
+                 <<"fen            -- print the FEN string for the current position\n"
+                 <<"eval           -- evaluate the current position\n"
+                 <<"pretty         -- toggle pretty console output\n"
+                 <<"scoredata      -- score a data file with the engine, to train a neural network\n"
+                 <<"                   args:\n"
+                 <<"                       -- input: the input file to score\n"
+                 <<"                       -- output: the output file to write the scores to\n"
+                 <<"                       -- depth: the depth to search to (default 5000)\n"
+                 <<"                       -- resume: the line number to resume from (default 0)\n"
+                 <<"quit           -- exit the application\n\n";
+    }
+    void command(const std::string& line){auto t=split(line);if(t.empty())return;const std::string originalCommand=t[0];const std::string c=lower_ascii(originalCommand);
         if(c=="uci"){std::cout<<"id name Calvin 6.1.1"<<std::endl;std::cout<<"id author Dan Kelsey"<<std::endl;std::cout<<"option name Hash type spin default 16 min 1 max 1024"<<std::endl;std::cout<<"option name Threads type spin default 1 min 1 max 512"<<std::endl;std::cout<<"option name Ponder type check default false"<<std::endl;std::cout<<"option name UCI_Chess960 type check default false"<<std::endl;std::cout<<"option name Pretty type check default false"<<std::endl;std::vector<const NativeTunable*> sorted;for(const auto& tunable:NATIVE_TUNABLES)sorted.push_back(&tunable);std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return std::string(a->name)<b->name;});for(const auto* tunable:sorted)std::cout<<"option name "<<tunable->name<<" type spin default "<<tunable->value<<" min "<<tunable->min<<" max "<<tunable->max<<std::endl;prettyEnabled=false;UCI_PRETTY_ENABLED.store(false,std::memory_order_relaxed);std::cout<<"uciok"<<std::endl;}
         else if(c=="isready")std::cout<<"readyok"<<std::endl;
+        else if(c=="help")print_help();
         else if(c=="ucinewgame"){reset_new_game();}
         else if(c=="position")set_position(t);
         else if(c=="go")go(t);
@@ -3604,6 +3723,11 @@ class UCIEngine {
         else if(c=="ponderhit")pondering.store(false,std::memory_order_relaxed);
         else if(c=="setoption") {finish_search();set_option(t);}
         else if(c=="quit"){finish_search();quit=true;}
+        else if(c=="dont"){
+            std::string joined;for(size_t i=0;i<t.size();++i){if(i)joined+=' ';joined+=t[i];}
+            if(joined=="Dont miss the ShredderChess Annual Barbeque")std::cout<<"info string just tell me the date and time..."<<std::endl;
+            else std::cout<<"info error unknown command "<<originalCommand<<std::endl;
+        }
         else if(c=="perft"&&t.size()>1){finish_search();try{run_perft_divide(std::stoi(t[1]));}catch(...){std::cout<<"info string invalid perft depth"<<std::endl;}}
         else if(c=="d"||c=="display"){finish_search();print_display();}
         else if(c=="fen"){finish_search();std::cout<<board.fen_for_uci()<<std::endl;}
@@ -3628,6 +3752,7 @@ class UCIEngine {
         else if(c=="threats"){finish_search();print_threats();}
         else if(c=="params"){finish_search();print_params();}
         else if(c=="verify-tunables"){finish_search();print_tunable_diagnostics();}
+        else if(c=="verify-uci-parser"){std::string reason;const bool ok=verify_uci_parser(reason);std::cout<<"info string UCI parser verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="hashfull"){finish_search();std::cout<<std::fixed<<std::setprecision(1)<<tt.fill_permille()/10.0<<std::endl;} 
         else if(c=="pretty"){prettyEnabled=!prettyEnabled;UCI_PRETTY_ENABLED.store(prettyEnabled,std::memory_order_relaxed);std::cout<<"info string Pretty "<<(prettyEnabled?"true":"false")<<std::endl;}
         else if(c=="verify-pretty"){
@@ -3683,8 +3808,7 @@ class UCIEngine {
         }
 #endif
         else if(c=="scoredata"){finish_search();run_scoredata(t);}
-        else if(c=="help")std::cout<<"info string UCI commands: uci, isready, ucinewgame, position, go, stop, setoption, perft, fen, pgn, san, display, d, eval, hashfull, threats, params, pretty, bench, scoredata, verify-newgame, verifyaccum, verifynull, verifydraw, verify960, verify-movepicker, verify-movegen, verify-tunables, quit"<<std::endl;
-        else std::cout<<"info error unknown command "<<c<<std::endl;
+        else std::cout<<"info error unknown command "<<originalCommand<<std::endl;
     }
     bool verify_newgame_tt_reset(std::string& reason){
         // Exercise the same reset path used by the UCI ucinewgame command.
