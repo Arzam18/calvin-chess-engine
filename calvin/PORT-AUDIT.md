@@ -820,4 +820,11 @@ The native command handler now lowercases only the command verb, matching `UCICo
 
 Built-in option names are exact/case-sensitive. Boolean values match `Boolean.parseBoolean` (`true`, case-insensitive, is the only true value); numeric `1` is false. Tunable values require complete integer parsing, and parsed `-1` is treated as the Java missing-value sentinel. The native handler also now reports unknown commands, supports Java's `dont` barbeque easter egg, and prints the source Java help text.
 
-Run `bash calvin/test-java-uci-command.sh` for Java `UCICommand` parser expectations and native end-to-end command checks. This is bounded behavior coverage, not complete UCI byte-for-byte equivalence: native whitespace tokenization intentionally remains conventional rather than emulating Java's literal-space `String.split(" ")` empty-token edge cases, and native errors do not reproduce Java stack traces. The temporary zero-weight network in this script is startup-only and does not validate NNUE output or playing strength.
+Run `bash calvin/test-java-uci-command.sh` for Java `UCICommand` parser expectations and native end-to-end command checks. This is bounded behavior coverage, not complete UCI byte-for-byte equivalence: native errors do not reproduce Java stack traces. The temporary zero-weight network in this script is startup-only and does not validate NNUE output or playing strength.
+
+
+## Stage 28 — Java UCI literal-space tokenization parity — 17 December 2026
+
+The native command tokenizer now matches the original `UCICommand.parse()` sequence for the tested cases: Java `String.trim()` semantics (remove leading/trailing characters <= U+0020), followed by `String.split(" ")` on one literal space. Interior empty tokens are preserved, trailing empty tokens are discarded, and embedded tabs are not treated as separators. This also means a fully trimmed empty line yields Java's single empty token rather than an empty token vector.
+
+`test-java-uci-command.sh` now checks repeated spaces, empty label values, embedded tabs, leading/trailing control characters and native command dispatch. It passed with a warning-enabled C++17 build. The temporary all-zero network only permits process startup; it does not test NNUE evaluation. Native exception/error output still does not reproduce Java stack traces. Search/parallel-search parity, official NNUE validation, Android/AArch64 and device/strength testing remain open; Calvin remains incomplete and Booot remains on hold.

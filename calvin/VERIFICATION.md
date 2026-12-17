@@ -604,3 +604,17 @@ Stage 26 closes only the tested Perft utility output behavior. Search parity, of
 | Warning-enabled C++17 build | PASS — `-Wall -Wextra -Wpedantic` |
 
 The test uses a temporary zero-weight NNUE file solely to permit native engine startup; it does not exercise evaluation or claim search/strength parity. Native tokenization still collapses general whitespace rather than reproducing Java `String.split(" ")` empty-token quirks, and exception stack-trace output is not byte-identical. Full UCI equivalence remains unclaimed. A combined Stage 27 rerun of `test-java-tunables.sh` timed out during its minimum-boundary update phase after the metadata/derived SEE/LMR checks; the previous Stage 17 complete pass remains historical evidence, not a fresh Stage 27 pass. The Stage 27 command regression independently covers malformed numeric values and the `-1` sentinel. The complete `test-native.sh` wrapper was not run end-to-end.
+
+
+## Stage 28 — UCI tokenization differential
+
+| Check | Result |
+|---|---|
+| `test-java-uci-command.sh` | PASS — Java parser oracle and native end-to-end UCI checks |
+| Literal-space split | PASS — interior empty tokens retained; trailing empty tokens discarded |
+| Java trim semantics | PASS — leading/trailing control characters <= U+0020 removed |
+| Embedded tabs | PASS — not treated as internal separators; trailing tabs trimmed |
+| Strict numeric/option/position regressions | PASS — previous Stage 27 cases retained |
+| Warning-enabled C++17 compile | PASS — `-Wall -Wextra -Wpedantic` |
+
+The regression uses a temporary zero-weight NNUE only to satisfy native startup; it makes no evaluation, search-strength or official-network claim. Exception stack-trace output remains different from Java. The full `test-native.sh` wrapper was not run end-to-end.

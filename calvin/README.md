@@ -173,3 +173,8 @@ The native `go perft` output now follows Java's `Perft` utility on the checked-i
 Native UCI dispatch is case-insensitive for command verbs, while option labels and tunable names remain case-sensitive. Go numeric arguments require complete signed 32-bit values; positive-only limits activate as they do in Java. `position` follows Java's `startpos` precedence and FEN/moves label handling. Built-in booleans follow `Boolean.parseBoolean` (`1` is false), and tunable `-1` remains the missing-value sentinel. Unknown commands, the Java `dont` easter egg, and the `help` reference are handled.
 
 Run `bash calvin/test-java-uci-command.sh` for the parser/command regression. This does not claim byte-for-byte UCI equivalence: native whitespace tokenization and exception stack traces differ from Java's implementation.
+
+
+### Stage 28 — UCI tokenization compatibility
+
+Native UCI tokenization now follows Java `String.trim()` and `String.split(" ")`: only literal spaces separate tokens, interior empty tokens are retained, trailing empty tokens are dropped, and leading/trailing characters <= U+0020 are trimmed. Embedded tabs are not internal separators. Run `bash calvin/test-java-uci-command.sh` for the Java/native parser regression. Java exception stack traces are not reproduced byte-for-byte.

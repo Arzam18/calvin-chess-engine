@@ -3284,7 +3284,24 @@ class UCIEngine {
         }
         std::cout<<std::endl;
     }
-    static std::vector<std::string> split(const std::string& s){std::istringstream in(s);std::vector<std::string> v;std::string x;while(in>>x)v.push_back(x);return v;}
+    // Match UCICommand.parse(): String.trim() followed by split(" "). Java trim
+    // removes leading/trailing chars <= U+0020; split uses one literal space,
+    // preserves interior empty tokens, and drops trailing empty tokens. Tabs
+    // and other whitespace inside the command are therefore not separators.
+    static std::vector<std::string> split(const std::string& input){
+        size_t begin=0,end=input.size();
+        while(begin<end && static_cast<unsigned char>(input[begin])<=0x20)++begin;
+        while(end>begin && static_cast<unsigned char>(input[end-1])<=0x20)--end;
+        const std::string s=input.substr(begin,end-begin);
+        std::vector<std::string> v;
+        size_t tokenBegin=0;
+        for(size_t i=0;i<s.size();++i){
+            if(s[i]==' '){v.emplace_back(s.substr(tokenBegin,i-tokenBegin));tokenBegin=i+1;}
+        }
+        v.emplace_back(s.substr(tokenBegin));
+        while(v.size()>1 && v.back().empty())v.pop_back();
+        return v;
+    }
     void set_position(const std::vector<std::string>& t){
         finish_search();
         const auto startIt=std::find(t.begin(),t.end(),"startpos");
@@ -3635,7 +3652,19 @@ class UCIEngine {
         if(parse_int_label(independent,"depth",missing)!=missing
            ||parse_int_label(independent,"wtime",missing)!=1500
            ||parse_int_label(independent,"btime",missing)!=1000){reason="one malformed/missing field interfered with another label lookup";return false;}
-        reason="strict signed integers, positive-only perft and independent Java-style label lookup";
+        const auto repeatedSpace=split("  IsReady  ");
+        if(repeatedSpace.size()!=1 || repeatedSpace[0]!="IsReady"){reason="Java trim semantics for leading/trailing spaces differ";return false;}
+        const auto interiorEmpty=split("go  depth 12");
+        if(interiorEmpty.size()!=4 || interiorEmpty[0]!="go" || !interiorEmpty[1].empty() || interiorEmpty[2]!="depth" || interiorEmpty[3]!="12"){reason="literal-space split did not preserve interior empty tokens";return false;}
+        const auto emptyValue=split("go depth  12");
+        if(emptyValue.size()!=4 || emptyValue[2]!="" || emptyValue[3]!="12"){reason="empty argument token was not preserved";return false;}
+        const auto embeddedTab=split("go\tdepth 12");
+        if(embeddedTab.size()!=2 || embeddedTab[0]!="go\tdepth" || embeddedTab[1]!="12"){reason="embedded tab was incorrectly treated as a separator";return false;}
+        const auto trimmedTab=split("\tisready\t");
+        if(trimmedTab.size()!=1 || trimmedTab[0]!="isready"){reason="Java trim control-character behavior differs";return false;}
+        const auto allTrim=split(" \t\r\n ");
+        if(allTrim.size()!=1 || !allTrim[0].empty()){reason="empty trimmed input token differs from Java split";return false;}
+        reason="Java literal-space split, trim semantics, interior empty tokens, tab handling and strict signed-integer parsing";
         return true;
     }
     void print_display(){

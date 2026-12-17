@@ -31,5 +31,18 @@ public final class JavaUciCommandParityDriver {
 
         UCICommand startposWins = UCICommand.parse("position fen 8/8/8/8/8/8/8/K6k w - - 0 1 startpos");
         System.out.println("position-startpos-precedence=" + UCICommand.PositionCommand.parse(startposWins).fen());
+
+        UCICommand repeatedSpaces = UCICommand.parse("go  depth 12");
+        System.out.println("interior-empty-token=" + repeatedSpaces.args().length + ":" + repeatedSpaces.args()[1].isEmpty());
+        System.out.println("label-after-empty-token=" + repeatedSpaces.getInt("depth", -9, false));
+
+        UCICommand emptyValue = UCICommand.parse("go depth  12");
+        System.out.println("empty-label-value=" + emptyValue.getInt("depth", -9, false));
+
+        UCICommand embeddedTab = UCICommand.parse("go\tdepth 12");
+        System.out.println("embedded-tab-dispatch=" + embeddedTab.type());
+
+        UCICommand trimmedControl = UCICommand.parse("\tisready\t");
+        System.out.println("trimmed-control-dispatch=" + trimmedControl.type());
     }
 }

@@ -29,9 +29,17 @@ grep -qx 'independent-time-control=true' "$TMP/java.out"
 grep -qx 'boolean-one=false' "$TMP/java.out"
 grep -qx 'boolean-true-upper=true' "$TMP/java.out"
 grep -qx 'position-startpos-precedence=rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' "$TMP/java.out"
+grep -qx 'interior-empty-token=4:true' "$TMP/java.out"
+grep -qx 'label-after-empty-token=12' "$TMP/java.out"
+grep -qx 'empty-label-value=-9' "$TMP/java.out"
+grep -qx 'embedded-tab-dispatch=UNKNOWN' "$TMP/java.out"
+grep -qx 'trimmed-control-dispatch=IS_READY' "$TMP/java.out"
 # Native dispatch, boolean, exact option-name, strict integer and position behavior.
 OUT="$(cd "$TMP/native" && printf '%s\n' \
   'IsReady' \
+  '  IsReady  ' \
+  $'IsReady\t' \
+  $'IsReady\tignored' \
   'verify-uci-parser' \
   'setoption name Ponder value 1' \
   'setoption name Ponder value TRUE' \
@@ -44,6 +52,8 @@ OUT="$(cd "$TMP/native" && printf '%s\n' \
   'MYSTERY' \
   'quit' | ./calvin)"
 grep -qx 'readyok' <<<"$OUT"
+[[ $(grep -c '^readyok$' <<<"$OUT") -eq 3 ]]
+grep -qx $'info error unknown command IsReady\tignored' <<<"$OUT"
 grep -q '^info string UCI parser verification PASS:' <<<"$OUT"
 grep -qx 'info string Ponder false' <<<"$OUT"
 grep -qx 'info string Ponder true' <<<"$OUT"

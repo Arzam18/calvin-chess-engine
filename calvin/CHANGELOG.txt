@@ -330,3 +330,12 @@ Stage 27 — UCI command parsing and option behavior — 17 December 2026
 - Added `help` output corresponding to the original Java command reference.
 - No Java production source, Java tests, `pom.xml`, `LICENSE`, engine identity or official NNUE was modified. The temporary zero-weight NNUE in the regression test only enables process startup; no evaluation/search-strength claim is implied.
 - Remaining UCI caveats: the native tokenizer still follows conventional whitespace tokenization rather than reproducing Java `String.split(" ")` empty-token quirks, and native error stack traces are not byte-for-byte Java exception output. These are not claimed as exact parser parity.
+
+
+Stage 28 — Java UCI literal-space tokenization parity — 17 December 2026
+
+- Replaced native stream-based whitespace splitting with Java-compatible String.trim() plus split(" ") behavior.
+- Preserved interior empty tokens, discarded trailing empty tokens, and treated only literal ASCII space as an internal separator; embedded tabs remain inside tokens.
+- Matched Java trim's removal of leading/trailing characters at or below U+0020, including tabs and line controls.
+- Extended the Java parser oracle and native UCI regression for repeated spaces, empty values, embedded tabs and trimmed control characters.
+- `test-java-uci-command.sh` passed; warning-enabled C++17 compilation passed. This closes the previously documented tokenizer gap for the tested semantics, but does not reproduce Java exception stack traces.
