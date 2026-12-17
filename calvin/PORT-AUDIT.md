@@ -653,3 +653,41 @@ Kiwipete Java emits an additional failed aspiration attempt at depth 6 (`27 cp /
 - The official `calvin1024_8b.nnue` is absent. No official-network evaluation or incremental parity, Android NDK r27c/API24 build, AArch64 instruction verification, DroidFish runtime, Samsung Galaxy A16 performance or paired strength result is claimed. Wider Java search/SMP parity and arbitrary tunable interactions remain open.
 
 **Stage 20 decision:** the Java startup banner, engine-information block and iterative search-info Pretty renderer are implemented and matched exactly on the documented fixtures. This closes that console-rendering slice, not the scorer's Pretty output or the full port. Calvin remains in progress; Booot stays on hold.
+
+
+## Stage 21 — TrainingDataScorer timeout, error and Pretty progress — 17 December 2026
+
+### Implementation
+
+- Ported `TrainingDataScorer.logDatascoreInfo()` standard and Pretty summaries, including Java's ANSI colors, labels, option values and line structure.
+- Ported `logProgress()` fields: total positions including resume offset, positions since resume, scored/excluded totals, elapsed Java-style `Duration`, rounded positions/second, remaining positions and estimated remaining `Duration`.
+- Preserved Java's progress timing: progress is emitted only when the next input row is available after at least one successfully scored row and the previous full batch has been cleared.
+- Replaced unbounded thread joins with one future per partition and sequential 15-second `wait_for` calls, matching Java's per-future timeout contract. Partition exceptions are carried through futures and wrapped with partition/batch context.
+- On timeout or partition failure, set a shared cancellation flag, signal all search workers to stop, join every launched worker before restoring tunables/output state, and do not write a partial batch.
+- Search-time exceptions are reported as `info error scoring fen ...` and excluded, matching Java's local search exception handling. Output stream write/flush failures now propagate as a scoredata error.
+- Added `CALVIN_SCOREDATA_TIMEOUT_SECONDS`, defaulting to 15; the non-default value is only used by a separately compiled test binary to exercise the timeout branch deterministically. Production builds retain 15 seconds.
+- Added `test-scoredata.sh` to create temporary test data/network fixtures, run a full 10,000-row batch, check Pretty summary/progress and output, check partition failure propagation, and exercise accelerated timeout cancellation. No synthetic network is packaged.
+
+### Verification actually run
+
+- Warning-clean C++17 production build with `-Wall -Wextra -Wpedantic` — **PASS**.
+- `bash calvin/test-scoredata.sh` — **PASS**:
+  - Pretty start summary and progress/ETA fields emitted; one valid quiet start-position row was scored and 9,999 prefiltered rows excluded.
+  - Malformed partition row propagated through the future as a batch error; no partial-batch output was written.
+  - Test-only immediate timeout branch cancelled and joined all workers; no partial-batch output was written. This validates the timeout/cancellation branch, not an actual 15-second wall-clock overrun.
+- Peak RSS for the 20-worker/64-MB-per-worker scoredata run was approximately 1.38 GB; it remains an offline desktop utility, not an A16-friendly command.
+- `bash calvin/test-native.sh <production-binary>` — **PASS** with a temporary zero-weight NNUE sidecar: six perft references, Calvin 6.1.1 identity, 133 UCI options, 128 SPSA parameters, DataDebugger, accumulator, new-game reset, null/repetition, Chess960, MovePicker, 107,648 magic subsets, 978-position/3,912-filter Java movegen differential and eight-position/48-depth zero-network search-mechanics differential.
+- `bash calvin/test-java-pretty.sh` — **PASS**; Java/native Pretty output fixtures and live UCI rendering.
+- `bash calvin/test-java-pgn.sh` — **PASS**, six exact fixtures.
+- `bash calvin/test-java-san.sh` — **PASS**, 138 legal moves across seven fixtures.
+- `bash calvin/test-java-parallel.sh` was attempted but exceeded the 300-second execution limit; it is **not** claimed as a Stage 21 pass. Earlier completed Stage 16/17 parallel results remain in their original stage records.
+- The temporary zero-weight sidecar and test executables are excluded from the deliverables. The original Java source tree, Maven build files and license are unchanged.
+
+### Remaining limitations
+
+- The accelerated timeout test exercises the cancellation branch with a negative test-only timeout; a genuine 15-second overrun has not been forced end-to-end. The production timeout constant remains 15 seconds.
+- Resume-offset and long-duration progress/ETA calculations are ported from the inspected Java source but do not yet have a full Java-vs-native runtime oracle over multiple real batches.
+- Java's exception message embeds stack traces and causes; native reports the same partition/batch failure structure and root message, but not Java stack-trace text.
+- Official `calvin1024_8b.nnue` is absent. No official-network evaluation, Android NDK r27c/API24 build, AArch64 disassembly, DroidFish/Galaxy A16 runtime, or playing-strength equivalence is claimed.
+
+**Stage 21 decision:** the native scorer now implements the Java 15-second per-future timeout contract, cancellation/join behavior, partition/batch error propagation, standard/Pretty start summaries and progress/ETA output for the tested cases. This closes the previously listed basic scoredata timeout/error/Pretty-progress implementation gap, but broader resume/time-based differential coverage remains. Calvin is still in progress; Booot remains on hold.

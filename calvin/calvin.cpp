@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -31,6 +32,10 @@
 #include <utility>
 #include <unordered_map>
 #include <vector>
+
+#ifndef CALVIN_SCOREDATA_TIMEOUT_SECONDS
+#define CALVIN_SCOREDATA_TIMEOUT_SECONDS 15
+#endif
 
 #if defined(_WIN32)
   #include <io.h>
@@ -3235,7 +3240,64 @@ class UCIEngine {
         const size_t first=value.find_first_not_of(" \t\r");if(first==std::string::npos)return {};
         const size_t last=value.find_last_not_of(" \t\r");return value.substr(first,last-first+1);
     }
-    static std::string score_training_line(TrainingWorker& worker,const std::string& line,int softNodes,int hardNodes){
+    static std::string duration_iso(int64_t seconds){
+        const bool negative=seconds<0;
+        uint64_t value=static_cast<uint64_t>(negative?-seconds:seconds);
+        const uint64_t hours=value/3600,minutes=(value%3600)/60,secs=value%60;
+        const char* sign=negative?"-":"";
+        std::ostringstream out;
+        out<<"PT";
+        if(hours)out<<sign<<hours<<'H';
+        if(minutes)out<<sign<<minutes<<'M';
+        if(secs||(!hours&&!minutes))out<<sign<<secs<<'S';
+        return out.str();
+    }
+    static void log_scoredata_start(const std::string& inputPath,const std::string& outputPath,
+                                    int softNodes,int hardNodes,int resume,bool pretty){
+        if(pretty){
+            std::cout<<"\n\x1b[34mBeginning Data Scoring\x1b[0m\n"
+                     <<"Input File    : \x1b[32m"<<inputPath<<"\x1b[0m\n"
+                     <<"Output File   : \x1b[32m"<<outputPath<<"\x1b[0m\n"
+                     <<"Soft Limit    : \x1b[31m"<<softNodes<<"\x1b[0m\n"
+                     <<"Hard Limit    : \x1b[31m"<<hardNodes<<"\x1b[0m\n"
+                     <<"Resume Offset : \x1b[31m"<<resume<<"\x1b[0m\n";
+        }else{
+            std::cout<<"Scoring training data from "<<inputPath<<" to "<<outputPath
+                     <<", soft limit "<<softNodes<<", hard limit "<<hardNodes
+                     <<", resume offset "<<resume<<'\n';
+        }
+    }
+    static void log_scoredata_progress(std::chrono::steady_clock::time_point start,
+                                       int resume,uint64_t scored,uint64_t excluded,bool pretty){
+        const auto elapsed=std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now()-start).count();
+        const int64_t total=static_cast<int64_t>(scored+excluded)+resume;
+        const int64_t sinceResume=total-resume;
+        const int64_t remaining=100000000-total;
+        const double rate=elapsed>0?static_cast<double>(sinceResume)/static_cast<double>(elapsed):
+                          (sinceResume==0?std::numeric_limits<double>::quiet_NaN():
+                                          std::numeric_limits<double>::infinity());
+        std::ostringstream rateText;
+        if(std::isnan(rate))rateText<<"NaN";
+        else if(std::isinf(rate))rateText<<"Infinity";
+        else rateText<<std::fixed<<std::setprecision(0)<<rate;
+        const int64_t estimate=(std::isfinite(rate)&&rate>0)?static_cast<int64_t>(remaining/rate):0;
+        const std::string elapsedText=duration_iso(elapsed),estimateText=duration_iso(estimate);
+        if(pretty){
+            std::cout<<"total \x1b[36m"<<total<<"\x1b[0m, since resume \x1b[36m"<<sinceResume
+                     <<"\x1b[0m, scored \x1b[36m"<<scored<<"\x1b[0m, excluded \x1b[36m"<<excluded
+                     <<"\x1b[0m, time \x1b[36m"<<elapsedText<<"\x1b[0m, pos/s \x1b[36m"<<rateText.str()
+                     <<"\x1b[0m, remaining pos \x1b[36m"<<remaining<<"\x1b[0m remaining time \x1b[36m"
+                     <<estimateText<<"\x1b[0m\n";
+        }else{
+            std::cout<<"total "<<total<<", since resume "<<sinceResume<<", scored "<<scored
+                     <<", excluded "<<excluded<<", time "<<elapsedText<<", pos/s "<<rateText.str()
+                     <<", remaining pos "<<remaining<<" remaining time "<<estimateText<<'\n';
+        }
+    }
+    static std::string score_training_line(TrainingWorker& worker,const std::string& line,int softNodes,int hardNodes,
+                                           const std::atomic<bool>& cancelled){
+        if(cancelled.load(std::memory_order_relaxed))return {};
         const size_t a=line.find('|');const size_t b=a==std::string::npos?a:line.find('|',a+1);
         if(a==std::string::npos||b==std::string::npos)throw std::runtime_error("malformed training-data row");
         const std::string fen=trim_copy(line.substr(0,a));
@@ -3247,14 +3309,21 @@ class UCIEngine {
         if(badOriginal)return {};
         if(!worker.board.set_fen(fen))throw std::runtime_error("invalid FEN in training-data row");
         if(worker.board.in_check())return {};
+        if(cancelled.load(std::memory_order_relaxed))return {};
         worker.stop.store(false,std::memory_order_relaxed);
+        if(cancelled.load(std::memory_order_relaxed))worker.stop.store(true,std::memory_order_relaxed);
         worker.pondering.store(false,std::memory_order_relaxed);
         SearchLimits limits;limits.softTimeMs=30000;limits.hardTimeMs=30000;
         limits.nodeLimit=static_cast<uint64_t>(std::max(1,softNodes));
         limits.hardNodeLimit=static_cast<uint64_t>(std::max(1,hardNodes));
-        const NativeSearchResult searched=worker.searcher->run(limits,true,std::chrono::steady_clock::now());
-        if(!searched.best)return {};
-        // Match Java's Board.pieceAt(bestMove.to()) capture filter.
+        NativeSearchResult searched;
+        try{searched=worker.searcher->run(limits,true,std::chrono::steady_clock::now());}
+        catch(const std::exception& e){
+            std::lock_guard<std::mutex> lock(output_mutex());
+            std::cout<<"info error scoring fen "<<fen<<" "<<e.what()<<std::endl;
+            return {};
+        }
+        if(cancelled.load(std::memory_order_relaxed)||!searched.best)return {};
         if(worker.board.sq[searched.best.to()]!=0)return {};
         int score=searched.score;
         if(score_is_mate(score)||std::abs(score)>=10000)return {};
@@ -3276,7 +3345,8 @@ class UCIEngine {
         if(inputPath.empty()||outputPath.empty()){std::cout<<"info error scoredata requires input and output paths"<<std::endl;return;}
         std::ifstream input(inputPath);if(!input){std::cout<<"info error input file "<<inputPath<<" does not exist"<<std::endl;return;}
         std::ofstream output(outputPath,std::ios::app);if(!output){std::cout<<"info error cannot open output file "<<outputPath<<std::endl;return;}
-        std::cout<<"info string scoring training data from "<<inputPath<<" to "<<outputPath<<", soft limit "<<softNodes<<", hard limit "<<hardNodes<<", resume offset "<<resume<<std::endl;
+        const bool pretty=UCI_PRETTY_ENABLED.load(std::memory_order_relaxed);
+        log_scoredata_start(inputPath,outputPath,softNodes,hardNodes,resume,pretty);
         constexpr size_t THREAD_COUNT=20,BATCH_SIZE=THREAD_COUNT*500;
         std::vector<int> savedTunables;savedTunables.reserve(NATIVE_TUNABLES.size());
         for(auto& tunable:NATIVE_TUNABLES){savedTunables.push_back(tunable.value);tunable.value=tunable.defaultValue;}
@@ -3286,35 +3356,55 @@ class UCIEngine {
         const bool previousOutput=UCI_OUTPUT_ENABLED.exchange(false,std::memory_order_relaxed);
         std::vector<std::string> batch;batch.reserve(BATCH_SIZE);std::string line;
         uint64_t count=0,scored=0,excluded=0;
+        const auto start=std::chrono::steady_clock::now();
         auto processBatch=[&](){
             std::vector<std::vector<std::string>> partitions(THREAD_COUNT);
             const size_t partitionSize=batch.size()/THREAD_COUNT;
             std::vector<std::thread> tasks;tasks.reserve(THREAD_COUNT);
-            std::atomic<bool> failed{false};std::mutex errorMutex;std::string error;
+            std::vector<std::future<void>> futures;futures.reserve(THREAD_COUNT);
+            std::atomic<bool> cancelled{false};
             for(size_t i=0;i<THREAD_COUNT;++i){
                 const size_t begin=i*partitionSize,end=(i+1==THREAD_COUNT)?batch.size():(i+1)*partitionSize;
-                tasks.emplace_back([&,i,begin,end]{
-                    try{for(size_t j=begin;j<end;++j){std::string row=score_training_line(*workers[i],batch[j],softNodes,hardNodes);if(!row.empty())partitions[i].push_back(std::move(row));}}
-                    catch(const std::exception& e){failed.store(true,std::memory_order_relaxed);std::lock_guard<std::mutex> lock(errorMutex);if(error.empty())error=e.what();}
+                std::packaged_task<void()> task([&,i,begin,end]{
+                    try{
+                        for(size_t j=begin;j<end&&!cancelled.load(std::memory_order_relaxed);++j){
+                            std::string row=score_training_line(*workers[i],batch[j],softNodes,hardNodes,cancelled);
+                            if(!row.empty())partitions[i].push_back(std::move(row));
+                        }
+                    }catch(const std::exception& e){
+                        throw std::runtime_error("Failed to score partition "+std::to_string(i)+": "+e.what());
+                    }
                 });
+                futures.push_back(task.get_future());
+                tasks.emplace_back(std::move(task));
             }
-            for(auto& task:tasks)if(task.joinable())task.join();
-            if(failed.load(std::memory_order_relaxed))throw std::runtime_error("scoredata batch failed: "+error);
+            auto stopWorkers=[&](){cancelled.store(true,std::memory_order_relaxed);for(auto& worker:workers)worker->stop.store(true,std::memory_order_relaxed);};
+            auto joinTasks=[&](){for(auto& task:tasks)if(task.joinable())task.join();};
+            try{
+                for(auto& future:futures){
+                    if(future.wait_for(std::chrono::seconds(CALVIN_SCOREDATA_TIMEOUT_SECONDS))!=std::future_status::ready){
+                        stopWorkers();joinTasks();throw std::runtime_error("Failed to score batch: worker future timed out after "+std::to_string(CALVIN_SCOREDATA_TIMEOUT_SECONDS)+" seconds");
+                    }
+                    try{future.get();}
+                    catch(const std::exception& e){stopWorkers();joinTasks();throw std::runtime_error(std::string("Failed to score batch: ")+e.what());}
+                }
+            }catch(...){stopWorkers();joinTasks();throw;}
+            joinTasks();
             size_t kept=0;for(const auto& part:partitions)kept+=part.size();
             for(const auto& part:partitions)for(const auto& row:part)output<<row<<'\n';
-            output.flush();scored+=kept;excluded+=batch.size()-kept;
+            output.flush();if(!output)throw std::runtime_error("Failed to write output file");
+            scored+=kept;excluded+=batch.size()-kept;
             for(auto& worker:workers)worker->searcher->clear_history();
             batch.clear();
-            std::cout<<"info string scoredata processed "<<count<<" scored "<<scored<<" excluded "<<excluded<<std::endl;
         };
         try{
             while(std::getline(input,line)){
                 if(count++<static_cast<uint64_t>(std::max(0,resume)))continue;
+                if(scored>0&&batch.empty())log_scoredata_progress(start,resume,scored,excluded,pretty);
                 batch.push_back(line);
                 if(batch.size()==BATCH_SIZE)processBatch();
             }
-            // The Java scorer only processes full 10,000-line batches; preserve
-            // that input behavior rather than silently changing its resume/batch semantics.
+            // Java deliberately leaves a trailing partial batch unprocessed.
         }catch(const std::exception& e){restoreTunables();UCI_OUTPUT_ENABLED.store(previousOutput,std::memory_order_relaxed);std::cout<<"info error "<<e.what()<<std::endl;return;}
         restoreTunables();
         UCI_OUTPUT_ENABLED.store(previousOutput,std::memory_order_relaxed);

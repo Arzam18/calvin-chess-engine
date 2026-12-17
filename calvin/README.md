@@ -68,7 +68,7 @@ They require JDK 17 (`javac`/`java` with `jdk.incubator.vector`) and a C++17 com
 - Diagnostics/utilities: `perft`, `fen`, `pgn`, `san`, `display`/`d`, `eval`, `hashfull`, `threats`, `params`, `pretty`, `bench`, `verify-newgame`, `verifyaccum`, `verifynull`, `verifydraw`, `verify960`, `verify-movepicker`, `verify-movegen`, `verify-tunables`, `verify-pretty`. The debug-only `verify-see` diagnostic is compiled only by `test-java-see.sh`.
 - Offline data filter: `calvin data-debugger <input-file> <output-file>`.
 
-`scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like the Java implementation. The `Pretty` option is now implemented for the Java-compatible startup banner and iterative search-info rows. The `scoredata` command's separate Pretty start/progress summaries are not yet ported.
+`scoredata input <file> output <file> [soft <nodes>] [hard <nodes>] [resume <offset>]` runs the native training-data scorer. It allocates 20 workers with 64 MB hash tables each (about 1.28 GB for TT storage), so it is a desktop/offline utility, not an A16-friendly command. It processes full 10,000-row batches like Java, waits up to 15 seconds for each partition future, propagates partition/batch errors, and cancels/joins workers before abandoning a failed batch. Standard and Pretty-mode start/progress summaries include elapsed time, throughput and estimated remaining time. `./calvin/test-scoredata.sh` covers a full batch, Pretty progress, partition errors and a deterministic test-only timeout branch; the test-only timeout override is not enabled in production builds.
 
 ## Android build
 
@@ -144,3 +144,8 @@ The native board now records a move-history stack alongside the position-key his
 The native port now renders the Java Pretty startup banner, engine-information block, and iterative search-info rows. It preserves the Java ANSI colors, italic PV, field widths, score/mate formatting, node/NPS/hashfull formatting and spacing. Interactive terminal detection enables Pretty mode at startup; receiving `uci` disables it, and `setoption name Pretty` / `pretty` controls it thereafter. Ordinary UCI output and `bestmove` remain unchanged when Pretty is disabled.
 
 Run `./calvin/test-java-pretty.sh` to compare the startup block and five representative formatted search rows against the unchanged Java `Pretty` class. The suite uses a temporary synthetic NNUE only to initialize Java/native engine classes; it does not test evaluation parity. Pretty-formatted `scoredata` progress output and the scorer's 15-second future timeout/error behavior remain open.
+
+
+## Stage 21 — TrainingDataScorer timeout and progress
+
+The native scorer now ports Java's per-partition 15-second future wait, batch/partition exception propagation, worker cancellation/join on failure, and standard/Pretty start and progress summaries. Progress preserves Java's batch-boundary timing and reports total/since-resume/scored/excluded counts, elapsed time, rounded positions per second and ETA. Run `./calvin/test-scoredata.sh` for the full-batch, Pretty-output, failure and accelerated timeout checks. The accelerated timeout uses a test-only compile definition; production remains fixed at 15 seconds. A genuine 15-second overrun and long-run Java/native resume/ETA differential are not claimed.

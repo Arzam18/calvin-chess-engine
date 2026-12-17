@@ -270,3 +270,13 @@ Stage 20 — Java Pretty console output — 16 December 2026
 - Warning-clean C++17 build and Stage 20 `test-native.sh` passed: six perft references, UCI 6.1.1 identity, 133 options, 128 SPSA parameters, DataDebugger, accumulator, new-game TT reset, null/repetition, Chess960, MovePicker, 107,648 magic blocker subsets, 978-position/3,912-filter movegen differential and eight-position/48-depth zero-network search differential.
 - `test-java-pretty.sh`, `test-java-pgn.sh` (six fixtures) and `test-java-san.sh` (138 moves) passed on the final source. ASan/UBSan passed a combined SAN/PGN-history/perft/Pretty-diagnostic smoke run without diagnostics. An attempted parallel batch of additional reruns exceeded the execution limit; those interrupted scripts are not counted as Stage 20 passes.
 - Pretty-formatted `scoredata` start/progress messages, `scoredata` 15-second timeout/error propagation, official NNUE validation, broader search/tunable interaction coverage, Android NDK/AArch64, DroidFish/Galaxy A16 runtime and playing-strength comparison remain outstanding. Calvin is still in progress; Booot remains on hold.
+
+
+Stage 21 — TrainingDataScorer timeout, error and progress parity — 17 December 2026
+- Ported Java TrainingDataScorer standard and Pretty-mode startup summaries, including source ANSI colors, labels and values.
+- Ported progress counts, since-resume totals, scored/excluded counts, Java-style elapsed Duration, rounded positions/second, remaining positions and ETA. Preserved Java's progress emission point at the next input row after a completed batch.
+- Replaced worker joins with sequential 15-second future waits, matching Java's per-partition timeout. Added partition/batch exception propagation, shared cancellation, worker stop signaling and complete joins before abandoning a failed batch.
+- Matched Java's local search-exception behavior by reporting the FEN and excluding the row; output write/flush failures now propagate.
+- Added `test-scoredata.sh` for a full 10,000-row batch, Pretty output/progress, malformed-row failure, and deterministic test-only timeout cancellation. Production timeout remains 15 seconds.
+- Warning-clean host build, native regression, Pretty, PGN and SAN tests passed. The Java parallel test exceeded the 300-second limit and is not claimed as a fresh pass.
+- A true 15-second timeout event, multi-batch resume/ETA differential, official NNUE, Android/AArch64, DroidFish/device and playing-strength validation remain outstanding.

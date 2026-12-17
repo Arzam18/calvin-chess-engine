@@ -493,3 +493,20 @@ A fresh source-level audit compared `EngineConfig` field declarations with `Engi
 | `test-java-tunable-search.sh` Stage 19 rerun | INCOMPLETE — stopped at 80/128 cases after 240 seconds; prior Stage 17 completed pass remains separately documented |
 
 The PGN oracle uses unchanged Java `Board`, `MoveGenerator` and `SAN` classes. It does not call `PGN.toPGN()` because the inspected source reverses the full-capacity move array, including unused null entries, and does not represent a valid chronological export for ordinary games. The native implementation produces the intended chronological format and adds `SetUp`/`FEN` tags for non-standard starting positions. No official NNUE, Android/device or playing-strength result is claimed.
+
+
+## Stage 21 — TrainingDataScorer timeout/error/progress verification — 17 December 2026
+
+| Check | Result |
+|---|---|
+| Warning-clean C++17 host build | PASS — `-Wall -Wextra -Wpedantic` |
+| `test-scoredata.sh` Pretty full-batch run | PASS — one scored start-position row, 9,999 exclusions, Pretty start summary and progress/ETA output |
+| `test-scoredata.sh` partition failure | PASS — future exception wrapped with partition/batch context; no partial batch written |
+| `test-scoredata.sh` timeout cancellation | PASS — test-only immediate timeout branch cancelled and joined workers; no partial batch written |
+| `test-native.sh` with temporary zero-weight NNUE sidecar | PASS — six perft, identity/options, native diagnostics, Java movegen and bounded zero-network search differential |
+| `test-java-pretty.sh` | PASS — Pretty Java/native output fixtures and live UCI rendering |
+| `test-java-pgn.sh` | PASS — six exact fixtures |
+| `test-java-san.sh` | PASS — 138 legal moves / seven fixtures |
+| `test-java-parallel.sh` | INCOMPLETE — exceeded the 300-second execution limit; not counted as a pass |
+
+The scoredata full-batch test used the temporary zero-weight network only to initialize the engine and exercise mechanics; it does not establish official evaluation or strength parity. The timeout test compiles a separate test binary with a negative timeout to guarantee entry into the timeout branch. Production uses the default 15-second timeout; an actual 15-second overrun has not been triggered. Resume-offset and long-duration Java/native ETA differential testing remain outstanding. Peak RSS was approximately 1.38 GB for 20 workers with 64 MB hash tables each. Original Java source, Maven build files and license remain unchanged.
