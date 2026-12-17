@@ -3748,7 +3748,14 @@ class UCIEngine {
         else if(c=="ucinewgame"){reset_new_game();}
         else if(c=="position")set_position(t);
         else if(c=="go")go(t);
-        else if(c=="stop")finish_search();
+        else if(c=="stop"){
+            // Java UCI.handleStop() is non-blocking: clear pondering and signal
+            // cancellation, but let the search future finish asynchronously.
+            // Commands that mutate board/searcher state and quit still join via
+            // finish_search() before touching shared search state.
+            pondering.store(false,std::memory_order_relaxed);
+            stop.store(true,std::memory_order_release);
+        }
         else if(c=="ponderhit")pondering.store(false,std::memory_order_relaxed);
         else if(c=="setoption") {finish_search();set_option(t);}
         else if(c=="quit"){finish_search();quit=true;}

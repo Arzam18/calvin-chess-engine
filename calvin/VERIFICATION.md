@@ -629,3 +629,13 @@ The regression uses a temporary zero-weight NNUE only to satisfy native startup;
 | Warning-enabled C++17 compile | PASS — `-Wall -Wextra -Wpedantic` |
 
 The script creates a temporary zero-weight NNUE solely to permit process startup; no evaluation or playing-strength claim is made. Native exception output does not reproduce Java exception class/stack-trace text byte-for-byte. `test-native.sh` was not run end-to-end.
+
+## Stage 30 — UCI stop and shutdown lifecycle
+
+| Check | Result |
+|---|---|
+| `test-java-uci-command.sh` | PASS — parser, dispatch, option, position, exception recovery and stop lifecycle checks |
+| Non-blocking `stop` smoke | PASS — `go infinite` → `stop` → `isready` → `quit`; `readyok` and `bestmove` observed |
+| Warning-enabled C++17 compile | PASS — `-Wall -Wextra -Wpedantic` |
+
+The test uses a temporary zero-weight NNUE only for startup. It does not validate official-network evaluation, search parity, engine strength, or exact Java thread scheduling/interrupt behavior. The complete `test-native.sh` wrapper was not run end-to-end.

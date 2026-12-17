@@ -72,6 +72,11 @@ grep -qx 'Nodes searched: 400' <<<"$PERFT"
 ERROR_OUT="$(cd "$TMP/native" && printf '%s\n' 'verify-command-exception' 'isready' 'quit' | ./calvin)"
 grep -q '^info error error processing command ' <<<"$ERROR_OUT"
 grep -qx 'readyok' <<<"$ERROR_OUT"
+# Java stop is non-blocking: it signals cancellation, returns to the input loop,
+# and the active search publishes bestmove before quit completes cleanup.
+STOP_OUT="$(cd "$TMP/native" && printf '%s\n' 'go infinite' 'stop' 'isready' 'quit' | timeout 30 ./calvin)"
+grep -qx 'readyok' <<<"$STOP_OUT"
+grep -q '^bestmove ' <<<"$STOP_OUT"
 echo 'PASS: Java UCI command parsing expectations and native UCI dispatch/option/position regressions'
 echo 'PASS: command-level exception isolation and continued UCI input processing'
 echo 'NOTE: Java UCICommand parser cases and native end-to-end checks are complementary; no NNUE evaluation/search parity is asserted.'

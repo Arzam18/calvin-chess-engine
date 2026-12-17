@@ -836,3 +836,11 @@ Java's `UCICommandType.CommandConsumer.accept()` catches exceptions around each 
 Native dispatch now wraps `command_impl()` in a per-command `try/catch`. `std::exception::what()` is reported after the same UCI error prefix; unknown exceptions receive a stable fallback. A test-only `CALVIN_TESTING` command deliberately throws, and the extended UCI regression confirms the error is emitted and the next `isready` is still handled. The test-only injection branch is excluded from ordinary builds.
 
 This ports the command isolation/lifecycle behavior, not Java's stack trace text or exception class names. The regression uses a temporary zero-weight network only for startup. Official NNUE evaluation, full Searcher/Lazy SMP parity, Android/AArch64, DroidFish and Galaxy A16 testing remain open. Calvin is not complete; Booot remains on hold.
+
+## Stage 30 — UCI stop and shutdown lifecycle parity
+
+The original Java `UCI.handleStop()` does not wait for the search future. It clears `config.pondering` and sets `config.searchCancelled`, allowing the UCI scanner loop to process the next command while the search task unwinds. Java `handleQuit()` calls `Engine.gameOver()` (which cancels active thinking) and then exits.
+
+Native `stop` previously called `finish_search()`, synchronously joining the search thread before returning to the command loop. It now mirrors Java's non-blocking stop signal by clearing the pondering flag and setting the shared stop atomic. Search-thread joining remains synchronous before commands that mutate shared board/searcher state and before `quit`, so native worker resources are reclaimed and no command races the active search's board state.
+
+`test-java-uci-command.sh` now adds a `go infinite` → `stop` → `isready` → `quit` smoke test. It requires `readyok` and a final `bestmove`, with a 30-second process timeout. This is a lifecycle/control-flow test using a temporary zero-weight startup network, not an NNUE or strength test. It does not prove exact Java executor scheduling or interrupt semantics.

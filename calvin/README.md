@@ -182,3 +182,7 @@ Native UCI tokenization now follows Java `String.trim()` and `String.split(" ")`
 ## Stage 29 — UCI command exception recovery
 
 Each native UCI input line is now executed behind a command-level exception boundary. A command that throws reports `info error error processing command ...` and does not prevent later commands from being processed, matching the Java command consumer's recovery boundary. Java stack-trace formatting is not reproduced. `test-java-uci-command.sh` includes a test-only exception injection (`CALVIN_TESTING`) to verify recovery; the injection command is not present in normal builds.
+
+### Stage 30 — UCI stop lifecycle
+
+The native UCI `stop` command now signals cancellation without synchronously joining the search worker, matching Java's `handleStop()` control flow. Commands that mutate the board or searcher state, and `quit`, still join the worker before proceeding. The focused UCI regression covers stop followed by `isready` and shutdown.

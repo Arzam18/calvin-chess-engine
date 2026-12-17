@@ -347,3 +347,9 @@ Stage 29 — UCI command-level exception isolation — 17 December 2026
 - Added a `CALVIN_TESTING`-only `verify-command-exception` injection point and extended `test-java-uci-command.sh` to prove that a thrown command exception is reported and the following `isready` command still receives `readyok`. The test hook is absent from normal production builds.
 - `test-java-uci-command.sh` passed, including Java parser-oracle checks, native command/option/position regressions and command-exception recovery. C++ compilation used `-Wall -Wextra -Wpedantic` without warnings.
 - The temporary zero-weight NNUE is startup-only; no evaluation, search, official-network or playing-strength parity is claimed. Native messages still do not reproduce Java stack traces byte-for-byte.
+
+Stage 30 — UCI stop and shutdown lifecycle parity — 17 December 2026
+
+- Changed native `stop` from a blocking `finish_search()` join to Java-compatible non-blocking cancellation: clear pondering and signal the shared stop flag, then return to the UCI input loop.
+- Kept synchronous `finish_search()` joins for commands that replace board/searcher state (`position`, `setoption`, `ucinewgame`, display/analysis utilities) and for `quit`, preventing concurrent access to mutable engine state and ensuring worker cleanup before process exit.
+- Extended `test-java-uci-command.sh` with `go infinite` → `stop` → `isready` → `quit`; it verifies that input processing continues while the cancelled search completes and emits `bestmove` before shutdown.
