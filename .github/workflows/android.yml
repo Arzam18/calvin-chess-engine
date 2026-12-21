@@ -13,26 +13,40 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Android NDK
-        uses: android-actions/setup-android@v4
+      - name: Install pinned Android NDK r27c
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
         with:
-          packages: 'platform-tools ndk;27.2.12479018'
+          ndk-version: r27c
+          add-to-path: false
+          local-cache: true
 
-      - name: Build Calvin native ARM64 NEON
-        working-directory: calvin
+      - name: Verify installed NDK version
         env:
-          API: '24'
-        run: |
-          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
-          bash build-android.sh
-
-      - name: Verify target instructions and runtime dependencies
-        working-directory: calvin
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
-          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
+          test -f "$ANDROID_NDK_HOME/source.properties"
+          grep -q 'Pkg.Revision = 27.2.12479018' "$ANDROID_NDK_HOME/source.properties"
+          echo "Using Android NDK r27c at $ANDROID_NDK_HOME"
+
+      - name: Build Calvin Android ARM64 NEON API 24
+        working-directory: calvin
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          API: '24'
+          CALVIN_CPU_TUNE: generic
+        run: bash build-android.sh
+
+      - name: Verify AArch64, 16 KiB pages, static C++ runtime and NEON instructions
+        working-directory: calvin
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
           export PATH="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin:${PATH}"
           BIN=out-android/calvin
+          test -s "$BIN"
           llvm-readelf -h "$BIN" | grep -q 'AArch64'
           llvm-readelf -l "$BIN" | grep -q '0x4000'
           llvm-readelf -d "$BIN" | tee /tmp/calvin-dynamic.txt
