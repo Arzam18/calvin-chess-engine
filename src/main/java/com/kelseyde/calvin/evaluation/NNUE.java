@@ -27,23 +27,23 @@ import java.util.Arrays;
 public class NNUE {
 
     public static final Network NETWORK = Network.builder()
-            .file("calvin1024_8b.nnue")
+            .file("calvin1024_16b_hobbes_data.nnue")
             .inputSize(768)
             .hiddenSize(1024)
             .activation(Activation.SCReLU)
             .horizontalMirror(true)
             .inputBuckets(new int[] {
-                    0, 1, 2, 3, 3, 2, 1, 0,
-                    4, 4, 5, 5, 5, 5, 4, 4,
-                    6, 6, 6, 6, 6, 6, 6, 6,
-                    6, 6, 6, 6, 6, 6, 6, 6,
-                    6, 6, 6, 6, 6, 6, 6, 6,
-                    7, 7, 7, 7, 7, 7, 7, 7,
-                    7, 7, 7, 7, 7, 7, 7, 7,
-                    7, 7, 7, 7, 7, 7, 7, 7,
+                    0,  1,  2,  3, 3, 2, 1,  0,
+                    4,  5,  6,  7, 7, 6, 5,  4,
+                    8,  8,  9,  9, 9, 9, 8,  8,
+                    10, 10, 11, 11, 11, 11, 10, 10,
+                    12, 12, 13, 13, 13, 13, 12, 12,
+                    12, 12, 13, 13, 13, 13, 12, 12,
+                    14, 14, 15, 15, 15, 15, 14, 14,
+                    14, 14, 15, 15, 15, 15, 14, 14
             })
             .quantisations(new int[]{255, 64})
-            .scale(400)
+            .scale(153)
             .build();
 
     private static final int STACK_SIZE = Search.MAX_DEPTH + 1;
@@ -182,7 +182,9 @@ public class NNUE {
 
         Accumulator prev = accumulatorStack[current];
         Accumulator curr = accumulatorStack[++current];
-        curr.copyFrom(prev);
+
+        curr.mirrored[Colour.WHITE] = prev.mirrored[Colour.WHITE];
+        curr.mirrored[Colour.BLACK] = prev.mirrored[Colour.BLACK];
 
         boolean white = board.isWhite();
         Piece piece = board.pieceAt(move.from());
@@ -215,6 +217,7 @@ public class NNUE {
                 mirror = !mirror;
             }
             int bucket = white ? whiteKingBucket : blackKingBucket;
+            curr.copyFrom(white ? prev.blackFeatures : prev.whiteFeatures, !white);
             fullRefresh(board, curr, white, mirror, bucket);
             curr.apply(curr, update, whiteWeights, blackWeights);
         } else {
