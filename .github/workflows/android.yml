@@ -13,14 +13,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download Calvin 16-bucket Hobbes-data NNUE
+      - name: Download and verify Calvin 16-bucket Hobbes-data NNUE
         run: |
           set -euo pipefail
           mkdir -p src/main/resources
-          curl --fail --location --retry 3 --retry-all-errors \
-            --output src/main/resources/calvin1024_16b_hobbes_data.nnue \
-            https://raw.githubusercontent.com/Arzam18/calvin-chess-engine/main/src/main/resources/calvin1024_16b_hobbes_data.nnue
           NET=src/main/resources/calvin1024_16b_hobbes_data.nnue
+          EXPECTED_NET_SHA256=4dabf80d99c36c8f5df1f2a6f6e4f817532f821e899510d50633f697e8638421
+          curl --fail --location --retry 3 --retry-all-errors \
+            --output "$NET" \
+            https://raw.githubusercontent.com/Arzam18/calvin-chess-engine/main/src/main/resources/calvin1024_16b_hobbes_data.nnue
           SIZE="$(stat -c '%s' "$NET")"
           PAYLOAD_SIZE=$(( (16 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2 ))
           PADDED_SIZE=$(( (PAYLOAD_SIZE + 63) / 64 * 64 ))
@@ -28,24 +29,49 @@ jobs:
             echo "Unexpected NNUE size: $SIZE (expected $PAYLOAD_SIZE or $PADDED_SIZE)" >&2
             exit 2
           fi
-          sha256sum "$NET"
+          ACTUAL_NET_SHA256="$(sha256sum "$NET" | awk '{print $1}')"
+          if [[ "$ACTUAL_NET_SHA256" != "$EXPECTED_NET_SHA256" ]]; then
+            echo "NNUE SHA-256 mismatch." >&2
+            echo "Expected: $EXPECTED_NET_SHA256" >&2
+            echo "Actual:   $ACTUAL_NET_SHA256" >&2
+            exit 2
+          fi
+          echo "Verified Calvin 16-bucket NNUE: ${SIZE} bytes, SHA-256 ${ACTUAL_NET_SHA256}"
 
-      - name: Install pinned Android NDK r27c
+      - name: Install pinned Android NDK r27c (fresh cache path)
         uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
           ndk-version: r27c
           add-to-path: false
-          local-cache: true
+          # Disable the action's extra local cache. The previous run had a
+          # compiler wrapper whose clang++ target was missing from the NDK.
+          local-cache: false
 
-      - name: Verify installed NDK version
+      - name: Verify and repair NDK C++ compiler driver
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
           test -f "$ANDROID_NDK_HOME/source.properties"
           grep -q 'Pkg.Revision = 27.2.12479018' "$ANDROID_NDK_HOME/source.properties"
-          echo "Using Android NDK r27c at $ANDROID_NDK_HOME"
+          TOOLBIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$TOOLBIN/clang"
+          test -x "$TOOLBIN/aarch64-linux-android24-clang++"
+          # In the NDK, clang++ is the C++ driver alias for clang. Recreate
+          # the alias if extraction/cache handling omitted this symlink.
+          if [[ ! -x "$TOOLBIN/clang++" ]]; then
+            rm -f "$TOOLBIN/clang++"
+            ln -s clang "$TOOLBIN/clang++"
+          fi
+          test -x "$TOOLBIN/clang++"
+          "$TOOLBIN/clang" --version
+          "$TOOLBIN/clang++" --version
+          "$TOOLBIN/aarch64-linux-android24-clang++" --version
+          printf 'int main() { return 0; }\n' | \
+            "$TOOLBIN/aarch64-linux-android24-clang++" -std=c++17 -x c++ -c -o "$RUNNER_TEMP/calvin-ndk-smoke.o" -
+          test -s "$RUNNER_TEMP/calvin-ndk-smoke.o"
+          echo "Using complete Android NDK r27c at $ANDROID_NDK_HOME"
 
       - name: Build Calvin Android ARM64 NEON API 24
         working-directory: calvin
@@ -53,7 +79,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           API: '24'
           CALVIN_CPU_TUNE: generic
-          CALVIN_EXPECTED_NET_SHA256: ${{ vars.CALVIN_EXPECTED_NET_SHA256 }}
+          CALVIN_EXPECTED_NET_SHA256: 4dabf80d99c36c8f5df1f2a6f6e4f817532f821e899510d50633f697e8638421
         run: bash build-android.sh
 
       - name: Verify AArch64, 16 KiB pages, static C++ runtime and NEON instructions
