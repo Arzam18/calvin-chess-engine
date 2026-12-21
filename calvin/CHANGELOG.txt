@@ -1,3 +1,12 @@
+Stage 69 — Android release-candidate packaging and workflow hardening — 21 December 2026
+
+- Replaced SDK-manager package installation with the pinned nttld/setup-ndk@v1 action using NDK r27c, avoiding the previous setup-android/sdkmanager path.
+- Added an explicit NDK revision check and retained Android API 24, ARMv8-A+NEON baseline, generic scheduling, 16 KiB page alignment, and static C++ runtime checks.
+- Corrected executable permission bits for shell scripts so the included regression harness can invoke its helper scripts after ZIP extraction.
+- Added RELEASE-READINESS.md with the required original NNUE hash, build commands, phone validation steps, and an honest record of checks still outstanding.
+- No speculative engine algorithm changes were made in this release-packaging pass.
+- The complete source archive still omits the proprietary/source-snapshot NNUE payload; the build scripts reject a missing or mismatched file. This package is a release candidate, not a tournament-certified executable.
+
 Calvin native C++ port — initial conversion
 
 - Preserved original Java project files separately; no Java source was modified.
@@ -415,3 +424,221 @@ Stage 38 — direct Java/native fused-accumulator differential — 17 December 2
 - Extended native `verifyfused` to emit the matching digest and integrated the direct Java/native test into `test-native.sh`.
 - The direct differential passed for ADD, ADD_SUB, ADD_SUB_SUB and ADD_ADD_SUB_SUB, both perspectives, and both mirror states. The Java test's zero-valued network resource only satisfies `NNUE.NETWORK` static initialization; the tested update weights are independently generated, deterministic, non-zero synthetic arrays.
 - This supersedes Stage 37's limitation that its fused-update test was only native fused-vs-sequential. It does not establish official-network evaluation, full search parity, Android NDK/AArch64 behavior, device performance, or playing strength.
+
+
+Stage 39 — explicit move-generated NNUE update verification — 17 December 2026
+- Added `verifyaccum-moves` and `test-native-move-generated-accumulator.sh`.
+- Added seven explicit legal-move fixtures covering a quiet move, ordinary capture, en-passant capture, promotion, standard castling, Chess960 castling, and a Chess960 king/rook overlap case.
+- For every fixture, the production incremental updater is compared lane-for-lane with a full accumulator rebuild after the move; the resulting evaluation is compared and the parent accumulator is checked after undo.
+- Integrated the regression script into `test-native.sh`. The tests use deterministic non-zero synthetic network weights and do not validate official NNUE evaluation or Java Board/NNUE runtime move integration.
+
+Stage 40 — NNUE king bucket and mirror refresh on real king moves — 18 December 2026
+- Added `verifykingrefresh` and `test-native-king-refresh.sh`.
+- Added six legal king-move fixtures covering white and black king bucket transitions, horizontal mirror-axis crossings, and same-bucket/same-mirror moves that must not trigger a full refresh.
+- Each fixture checks the production bucket/mirror refresh predicate, incremental accumulator equality against a full rebuild, and exact parent restoration after undo.
+- Integrated the focused regression into `test-native.sh`. Tests use deterministic non-zero synthetic NNUE weights; official-network, Android/AArch64 and device validation remain outstanding.
+
+
+## Stage 41 — Java NNUE move-execution lifecycle regression
+
+- Added `JavaMoveExecutionParityDriver.java` and `test-java-move-execution-parity.sh`.
+- The driver invokes the original Java `NNUE.makeMove()` before `Board.makeMove()`, then compares both perspective accumulators against a newly constructed `NNUE(board)` full refresh. It repeats the comparison after `NNUE.unmakeMove()` and `Board.unmakeMove()`.
+- Eight fixtures cover quiet move, capture, en passant, quiet promotion, capture-promotion, standard castling, Chess960 castling, and a king transition crossing bucket/mirror state.
+- The test uses deterministic non-zero synthetic network weights. This validates Java incremental make/unmake lifecycle against Java full refresh; it is not a direct Java-vs-native accumulator-vector comparison and does not establish official-network parity.
+- Integrated the Java lifecycle test into `test-native.sh` when a JDK is available.
+
+
+Stage 42 — Board bitboards
+- Added incrementally maintained piece, colour and total occupancy bitboards alongside the mailbox.
+- Routed move, capture, en-passant, promotion, castling, undo and SEE temporary mutations through the synchronized board setter.
+- Switched king-square lookup, piece counts, non-pawn-material checks and move-generator state initialization to maintained bitboards.
+- Added `verifyboard` regression command and an Android CI check for bitboard consistency.
+
+
+Stage 43 — incremental Zobrist hashing
+- Replaced per-move full-board hash refreshes with incremental XOR updates for the main, pawn and colour-specific non-pawn keys.
+- Covered quiet moves, captures, en-passant, promotions, orthodox/Chess960 castling, side-to-move, castling rights and en-passant state.
+- Kept full `refresh_key()` as the initialization and verification oracle; undo still restores exact saved key snapshots.
+- Added `verifyhashincremental` and an Android CI check. Host verification passed, and the existing six-position Java/C++ hash parity test passed.
+
+
+Stage 44 — bitboard attack detection
+- Replaced Board::attacked() mailbox pawn/knight/king/ray scans with reverse pawn masks, symmetric knight/king attack masks, and the shared magic rook/bishop attack tables.
+- Slider attacks now use the maintained combined occupancy bitboard; piece attackers are selected from the maintained per-colour piece bitboards.
+- Kept the previous mailbox/ray implementation as an independent reference inside `verifyattacks`.
+- Added `verifyattacks` and an Android Actions verification step. The diagnostic compares both attacking colours against every target square across FEN fixtures, a deterministic legal playout and complete undo.
+- Host warning-enabled C++17 build passed. `verifyattacks` passed 66,176 comparisons; Stage 42 bitboard, Stage 43 hash, exhaustive magic-slider/move-generator and MovePicker checks passed; start-position perft depth 4 remained 197,281. ASAN/UBSAN regression run passed.
+- Tests used a temporary zero-filled network of the required byte length only to start the host binary for non-NNUE diagnostics. It is not the official network. No NNUE evaluation, Android NDK, physical-device or playing-strength claim is made.
+
+Stage 45 — reduce search move-list allocations
+- Replaced the five per-node SearchMovePicker scored-move vectors with one bounded scored-move array and compact category-index arrays. Selection order and lazy generation stages remain unchanged; an explicit capacity exception prevents silent move loss if the invariant is ever violated.
+- Replaced the two per-node quiet/capture tried-move vectors with fixed 16-entry arrays, preserving the Java-compatible 16-move history-update limits and the existing capture-overflow fall-through behavior.
+- Added an Android CI MovePicker verification step. Host warning-enabled build and the existing MovePicker, board, hash, attack, exhaustive move-generation and start-position perft regressions passed.
+- The legal-move generation helper still returns vectors; eliminating those remaining allocations is a separate follow-up because it needs a caller-owned output-buffer API and careful nested-search lifetime handling. No claim is made that all search allocations are eliminated.
+- Tests used a temporary zero-filled network of the expected byte length solely to start the host executable for non-NNUE diagnostics. No NNUE evaluation, Android NDK build, physical-device or playing-strength claim is made.
+
+
+Stage 46 — reusable fixed-buffer move generation
+- Added a bounded 256-move caller-owned output buffer and a `generate_legal_filtered_into()` path. The original vector-returning API remains available for non-hot callers and compatibility.
+- Routed SearchMovePicker's noisy, quiet and quiescence generation through one reusable buffer owned by each picker, eliminating the temporary legal-move vector allocation in those hot stages. Buffer reuse is sequential within a picker; recursive child pickers have independent storage.
+- Added `verify-movebuffer`, which compares exact move counts and order against the existing vector API for all four filters across FEN fixtures and a deterministic legal playout. Added the check to Android Actions.
+- Host warning-enabled build and fixed-buffer, MovePicker, board, hash, attack, exhaustive move-generation and start-position perft checks passed. ASAN/UBSAN validation passed. The vector API remains in other non-hot call sites, so this is not a claim that all engine move-generation allocations are eliminated.
+- Tests used a temporary zero-filled network of the required byte length only for non-NNUE host diagnostics. Android NDK/device testing remains outstanding.
+
+Stage 47 — allocation-reduced principal-variation extraction
+- Reworked PV reconstruction to reserve the returned PV once and reuse a single FixedMoveBuffer for legal-move validation at every ply.
+- Removed the per-PV-ply temporary vector previously created by `generate_legal()`. TT probe locking and age-refresh semantics are unchanged; this stage deliberately does not weaken TT synchronization.
+- Kept the same TT move legality check, PV truncation behavior and move application sequence. The public/result PV remains a vector because search reporting and result ownership require it.
+- Validation: host C++17 warning-enabled build and existing regression suite passed; Android NDK/device testing remains outstanding.
+
+Stage 48 — striped transposition-table synchronization
+- Replaced the single global TT access mutex with a shared lifecycle lock plus 256 bucket-lock stripes. Probes and stores in unrelated stripes can now proceed concurrently; same-stripe access remains serialized.
+- Kept probe age refresh, generation updates, mate-score conversion, replacement ordering, four-entry buckets and the 16-byte TTEntry layout unchanged.
+- Table resize and clear take the lifecycle lock exclusively, preventing storage replacement or clearing while any probe/store is active. Lock acquisition order is always lifecycle then bucket stripe.
+- Added `verify-tt-stripes`, which selects eight distinct stripes and runs 24,000 concurrent store/probe cycles. Added the diagnostic to Android Actions.
+- Host warning-enabled build and TT concurrency, fixed move-buffer, MovePicker, board, incremental hash, attack, exhaustive move-generation and start-position perft checks passed. Android NDK/device testing remains outstanding.
+
+Stage 49 — isolate per-worker search histories on cache-line boundaries
+- Confirmed Lazy-SMP Searcher instances already own private quiet, capture, continuation and correction-history state; these tables are not shared between search threads, so replacing them with locks or atomics would be both unnecessary and behavior-changing.
+- Declared Searcher with 64-byte alignment. C++17 over-aligned allocation keeps each independently allocated worker Searcher on a cache-line boundary, and the aligned object size prevents adjacent allocations from sharing its trailing cache line.
+- Added compile-time alignment/size assertions and `verify-history-isolation`, which checks two independent Searcher allocations at runtime. Added the check to Android Actions.
+- No history values, update formulas, indexing, clearing behavior, Lazy-SMP worker ownership or search ordering were changed. This is a conservative false-sharing mitigation, not a claim that all cache contention is eliminated or that a speedup has been measured.
+
+
+Stage 50 — bitboard-backed NNUE Finny-cache signatures
+- Replaced the 64-square mailbox scan in `nnue_board_bitboards()` with direct reads of the Board's incrementally maintained piece and colour bitboards. This removes a full board scan from each NNUE input-bucket cache refresh and reuses the same canonical derived occupancy already maintained by Board.
+- Kept the existing per-thread, per-perspective/mirror/king-bucket Finny cache, feature-delta application order, int16 modular arithmetic and NEON feature-update kernel unchanged. The mailbox implementation remains as an independent verification oracle.
+- Extended `verifybucketcache` to compare every bitboard-backed NNUE signature with the mailbox reference before checking cached accumulators against uncached rebuilds.
+- Validation: GCC C++17 `-O2 -Wall -Wextra -Wpedantic` host build passed using the included 12,589,058-byte network. `verifybucketcache` passed 24 cache/reference comparisons; `verifyaccum-sequences` passed 480 deterministic legal plies and 480 undos; `verifyaccum-moves` passed all 7 special-move fixtures; `verifyfused` passed 192 arithmetic comparisons; `verifykingrefresh` passed 6 king-bucket/mirror fixtures. Stage 42–49 board/hash/attack/move-buffer/MovePicker/TT/history checks also passed, as did start-position perft depth 4 (197,281 nodes). Workflow YAML parsed successfully. The ASAN/UBSAN run timed out before producing test output, so sanitizer validation is not claimed. Android NDK and physical-device testing remain outstanding. This optimization does not change NNUE weights, accumulator values, output evaluation or Java arithmetic semantics.
+
+Stage 51 — NNUE accumulator memory layout
+- Cache-line aligned both perspective vectors in each NNUE Accumulator.
+- Cache-line aligned Finny/input-bucket cached feature vectors.
+- Kept the two perspective vectors contiguous and retained all accumulator
+  arithmetic, feature indexing, update ordering, and NEON operations.
+- Added verifyaccum-layout and an Android CI check for runtime alignment.
+- This is a layout optimization; no NPS improvement is claimed without device
+  benchmarks. Android runtime validation remains necessary.
+
+
+Stage 52 — aligned NNUE parameter storage
+- Added a C++17 64-byte aligned allocator for the in-memory input-weight array.
+- Explicitly aligned input bias and output-weight arrays to 64 bytes. Every input-bucket start remains aligned because the serialized bucket stride is a multiple of 64 bytes.
+- Kept the serialized NNUE file format, parameter order, values, feature indexing, arithmetic, and NEON kernels unchanged.
+- Added verifyweight-layout and an Android GitHub Actions check for the loaded parameter addresses and every bucket start.
+- Host warning-enabled build and full available regression batch passed with the included network; start-position perft depth 4 remained 197,281. Android NDK/device testing and target-device performance measurements remain outstanding.
+
+
+Stage 53 — direct-to-final NNUE sidecar loading
+- Removed the temporary whole-network byte vector from the sidecar loader.
+- Sidecar parameters are now read directly into the final 64-byte-aligned input-weight, input-bias, and output-weight storage, avoiding an additional network-sized allocation and copy.
+- Preserved the serialized little-endian format and parameter order; big-endian hosts normalize values after reading. The embedded-network decoding path remains unchanged.
+- Retained short-file validation and added stream-size bounds checking.
+- Host warning-enabled compilation and the available NNUE/board/hash/attack/move-buffer/MovePicker regression commands passed using a zero-filled correctly sized sidecar for loader/layout and non-strength diagnostics. This is not official-network evaluation validation. Android NDK and physical-device tests remain outstanding.
+
+Stage 54 — NEON NNUE forward-kernel reduction
+- Reworked the ARM NEON SCReLU output layer to use `vmull_s16` plus `vpadalq_s32` pairwise widening accumulation after the required Java-compatible signed-16-bit wrapping multiply. This removes the previous explicit activation/product sign-extension and 32-bit multiply sequences while preserving exact modular arithmetic and final 32-bit reduction behavior.
+- Added `verify-nnue-forward`, which compares 256 deterministic accumulator fixtures for both sides to an independent scalar reference (512 comparisons). Android Actions runs this test on the ARM64 NEON binary, so the SIMD implementation is exercised there.
+- No NPS or strength gain is claimed until measured on the target phone with the official network.
+
+
+Stage 55: specialize the four legal fused NNUE feature-update shapes in the ARM NEON path. Shape selection now occurs once before the hidden-lane loop, removing per-vector pointer-condition checks. Each loop combines feature deltas first and applies one net delta to the accumulator, shortening the accumulator dependency chain while retaining exact modulo-2^16 arithmetic. The scalar path and feature ordering are unchanged. Android CI now runs the existing full-range fused-versus-sequential differential test.
+
+
+Stage 56 — batched NNUE Finny-cache refresh updates
+
+- Finny/input-bucket cache refresh now collects changed feature indices before touching the hidden accumulator.
+- Applies the complete add/remove delta list in one hidden-vector traversal instead of loading and storing the accumulator once per changed piece.
+- Preserves the bitboard difference calculation, feature-index mapping, deterministic add/remove ordering, and exact modulo-2^16 arithmetic.
+- Added `verify-feature-batch`, which compares batched and sequential updates over 192 deterministic full-range fixtures with 0–64 feature deltas. Android CI runs the differential check on the ARM64 executable.
+- No target-device NPS improvement is claimed without measurement.
+
+
+Stage 57 — parallel NEON Finny delta accumulation
+
+- The batched Finny-cache NEON kernel now accumulates added and removed feature vectors into separate vector sums, then combines the net delta with the cached accumulator once per eight hidden lanes.
+- Removes the serial accumulator dependency between consecutive feature deltas while preserving exact modulo-2^16 results.
+- Keeps the scalar reference path, delta ordering, feature indexing, and cache fallback behavior unchanged.
+- Reuses `verify-feature-batch` to compare batched and sequential updates across deterministic full-range fixtures.
+- No target-device performance claim is made without Android ARM64 benchmarking.
+
+Stage 58 — pre-resolved NNUE Finny feature rows
+- The ARM NEON Finny-cache batch kernel now resolves feature indices into compact positive/negative row-pointer lists once before the hidden-vector traversal.
+- Removed repeated feature-index address multiplication and per-delta sign branching from the inner vector loop; the hot loop now performs contiguous NEON loads and independent add/sub reductions.
+- Preserved the same feature rows, signed-16-bit modulo arithmetic, cache update order, scalar path, and fallback behavior.
+- Reuses the full-range batched-versus-sequential differential test. No performance gain is claimed without Android-device benchmarking.
+
+Stage 59 — two-vector NEON Finny delta tiles
+- Unrolled the ARM NEON batched Finny-cache feature reduction to process two adjacent eight-lane hidden vectors per iteration.
+- Maintains independent add/sub reduction chains for both halves, allowing instruction scheduling and memory loads to overlap instead of serializing every eight-lane block.
+- Preserves pre-resolved feature-row pointers, feature ordering, exact modulo-2^16 arithmetic, and the scalar fallback.
+- Added a compile-time hidden-width divisibility guard. Existing full-range batched-versus-sequential and fused accumulator checks remain the arithmetic regression tests.
+- This is a scheduling/unrolling optimization; no target-device speedup is claimed without benchmarking.
+
+
+Stage 60 — four-vector NEON Finny delta tiles
+- Unrolled the ARM NEON batched Finny-cache feature reduction from two to four adjacent eight-lane vectors per iteration (32 hidden values).
+- Maintains four independent positive and negative reduction chains, then applies each lane group's net delta to its cached accumulator values.
+- Preserves pre-resolved feature-row pointers, row selection, signed-16-bit modulo arithmetic, and the scalar fallback.
+- Added a compile-time hidden-width divisibility guard. Existing full-range feature-batch and fused-accumulator differential tests remain the correctness checks.
+- This increases the amount of independent work exposed per iteration; actual throughput impact must be measured on Android ARM64 hardware.
+
+
+Stage 61 — guarded feature-row software prefetch
+- Added low-locality read prefetch hints for the positive and negative NNUE feature rows, targeting the tile two 32-lane iterations ahead while the current 32-lane tile is accumulated.
+- Prefetches are guarded so the hinted address remains inside the feature row; the actual vector loads, row order, accumulator update, and modulo-2^16 arithmetic are unchanged.
+- The hints are confined to the ARM NEON path; the scalar fallback is unchanged. Prefetch is a hardware hint and may be ignored or may not help on a given core. Benchmark against Stage 60 on the target Android device before retaining it as a performance win.
+
+Stage 62 — benchmark-gated NNUE feature-row prefetch
+- Changed the Finny-cache feature-row prefetch from an unconditional two-tile lookahead to a compile-time experiment, disabled by default.
+- `CALVIN_NNUE_PREFETCH_DISTANCE=0` emits no software prefetch; `32` requests the next 32-hidden-value tile; `64` requests the tile after that.
+- Added a compile-time guard restricting the supported distances to 0, 32, or 64. Enabled hints remain bounds-checked within each feature row.
+- Kept the four-vector NEON loads, row pointers, feature ordering, and exact modulo-2^16 arithmetic unchanged. Scalar builds remain unaffected.
+- This deliberately makes the default conservative until real ARM64 measurements establish whether either lookahead distance helps. Compare identical builds with 0, 32, and 64 on the target phone before selecting a nonzero value.
+
+Stage 63 — NNUE feature-row alignment verification
+
+- Extended the NNUE weight-layout verifier to inspect every feature row in every input bucket, not only the top-level arrays and bucket starts.
+- Added compile-time checks that the 1024-element int16 hidden row stride (2 KiB) and complete bucket stride preserve 64-byte alignment.
+- Added the UCI diagnostic alias `verifyfeature-row-layout`; `verifyweight-layout` remains available and runs the same expanded checks.
+- This stage validates the existing aligned row-major layout; it does not change serialized network data, the NNUE arithmetic, or claim a measured speedup.
+
+
+Stage 64 — NNUE Finny feature-row locality
+- Sort the compact positive and negative feature-row pointer lists by address before the batched NEON hidden traversal.
+- This changes the access order from piece/colour/bit-square discovery order to monotonically increasing feature-row addresses, improving access regularity for the streaming row loads.
+- Accumulator arithmetic, feature indices, network serialization, cache signatures, and scalar fallback remain unchanged.
+- No performance claim is made without a benchmark on the target Android CPU.
+
+
+Stage 65 — thresholded NNUE feature-row sorting
+- Avoids sorting very short positive/negative Finny feature-row lists; each list is sorted only when its row count reaches `CALVIN_NNUE_ROW_SORT_THRESHOLD`.
+- Defaults the threshold to 4 and validates the compile-time setting is within 1–128. The threshold can be overridden at build time to compare alternatives on the target ARM64 CPU.
+- Keeps Stage 64 address ordering for larger lists while reducing setup work for small deltas. No measured speedup is claimed; benchmark thresholds on-device before changing the default.
+- NNUE feature indices, row contents, accumulator arithmetic, network format, and scalar fallback are unchanged.
+
+
+Stage 66 — hybrid NNUE feature-row sorting
+- Added a small-list insertion-sort path for the NEON Finny feature-row pointer lists (up to 16 entries). Larger lists continue to use `std::sort` (introsort).
+- The Stage 65 configurable threshold still determines whether a list is sorted at all; the new hybrid only selects the sorting algorithm after that threshold is met.
+- Sorting remains within each sign group, so the same feature rows and modulo-2^16 accumulator result are preserved. The scalar fallback and network format are unchanged.
+- This reduces general-purpose sorting overhead as a performance hypothesis; no speedup is claimed without ARM64 device benchmarks.
+
+
+Stage 67 — already-ordered NNUE feature-row fast path
+- Before sorting a threshold-qualified positive or negative Finny feature-row list, check whether its pointers are already in ascending address order.
+- Skip sorting entirely when the list is already ordered; otherwise retain Stage 66's insertion-sort path for up to 16 rows and std::sort for larger lists.
+- The check and sort operate only on row pointers into the same NNUE weight allocation. No feature rows are added, removed, or modified, and accumulator arithmetic, network layout, and scalar fallback are unchanged.
+- This is a setup-cost optimization hypothesis. Its benefit depends on how often Finny discovery order is already ordered and must be measured on the target ARM64 device.
+
+
+Stage 68 — whole-engine optimization and Android CPU-tuning audit
+- Reviewed the full native engine and retained the existing board/hash/attack,
+  search/TT/history, and NNUE/NEON optimization groups rather than stacking
+  another unbenchmarked algorithm change.
+- Removed the hard-coded Cortex-A76 scheduling assumption from the Android
+  build path. ARMv8-A + NEON remains the required instruction baseline;
+  generic scheduling is now the default.
+- Added optional CALVIN_CPU_TUNE (NDK script) and
+  CALVIN_ANDROID_CPU_TUNE (CMake) overrides for device-specific tuning after
+  target-phone benchmarking. No NPS or strength gain is claimed.

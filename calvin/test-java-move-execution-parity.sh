@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CALVIN="$ROOT/calvin"
+for tool in javac java python3; do command -v "$tool" >/dev/null 2>&1 || { echo "SKIP: Java move-execution parity requires $tool"; exit 0; }; done
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/classes"
+python3 - "$TMP/classes/calvin1024_8b.nnue" <<'PY'
+import random, struct, sys
+rng=random.Random(0x41A11CE)
+count=8*768*1024+1024+2*1024+1
+with open(sys.argv[1],"wb") as f:
+    block=bytearray()
+    for _ in range(count):
+        block += struct.pack("<h",rng.randint(-9,9))
+        if len(block)>=1<<20: f.write(block); block.clear()
+    if block: f.write(block)
+PY
+find "$ROOT/src/main/java" -name '*.java' -print0 | xargs -0 javac --add-modules jdk.incubator.vector -d "$TMP/classes"
+javac --add-modules jdk.incubator.vector -cp "$TMP/classes" -d "$TMP/classes" "$CALVIN/JavaMoveExecutionParityDriver.java"
+java --add-modules jdk.incubator.vector -cp "$TMP/classes" com.kelseyde.calvin.evaluation.JavaMoveExecutionParityDriver 2>"$TMP/java.err" | tee "$TMP/result.txt"
+grep -q '^JAVA_MOVE_EXEC_TOTAL 8$' "$TMP/result.txt"
+echo "PASS: Java NNUE.makeMove/unmakeMove matches fresh full refresh across 8 move fixtures"

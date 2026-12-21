@@ -63,6 +63,7 @@ if ! printf 'verifybucketcache\nquit\n' | "$BIN" | grep -q 'NNUE input bucket ca
 fi
 echo "PASS: Finny input-bucket cache reuse vs uncached refresh"
 "$ROOT/test-native-fused-accumulator.sh"
+"$ROOT/test-native-move-generated-accumulator.sh"
 "$ROOT/test-java-fused-accumulator.sh"
 if ! printf 'position fen 4k3/8/8/8/8/8/8/4K2R w - - 0 1\nverify-newgame\nquit\n' | "$BIN" | grep -q 'new-game TT reset verification PASS'; then
   echo "FAIL: ucinewgame must clear the shared TT and reset board/history" >&2; exit 1
@@ -108,7 +109,9 @@ if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
   "$ROOT/test-java-search.sh"
   "$ROOT/test-java-uci-command.sh"
   "$ROOT/test-java-feature-index.sh"
+  "$ROOT/test-java-move-execution-parity.sh"
   "$ROOT/test-java-king-state.sh"
 else
   echo "SKIP: Java move-generation/search differentials (JDK 17 javac/java not available)"
 fi
+"$ROOT/test-native-king-refresh.sh"

@@ -8,6 +8,10 @@ if [[ -z "$NDK" || ! -d "$NDK" ]]; then
   exit 2
 fi
 API="${API:-24}"
+# Keep instruction selection at the ARMv8-A + NEON baseline while using
+# generic scheduling by default. A device-specific tune may be supplied only
+# after measuring it on the intended phone.
+CPU_TUNE="${CALVIN_CPU_TUNE:-generic}"
 OUT="${OUT_DIR:-$ROOT/out-android}"
 mkdir -p "$OUT"
 CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${API}-clang++"
@@ -39,7 +43,7 @@ fi
 EMBED="$OUT/calvin_embed.S"
 sed "s|@CALVIN_NET_PATH@|$NET|g" "$ROOT/calvin_embed.S.in" > "$EMBED"
 "$CLANG" -std=c++17 -O3 -DNDEBUG -fno-rtti \
-  -march=armv8-a+simd -mtune=cortex-a76 -static-libstdc++ \
+  -march=armv8-a+simd "-mtune=${CPU_TUNE}" -static-libstdc++ \
   -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 \
   -DCALVIN_EMBEDDED_NET=1 "$ROOT/calvin.cpp" "$EMBED" -o "$OUT/calvin"
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "$OUT/calvin" | grep -E 'Class:|Machine:|Type:'
