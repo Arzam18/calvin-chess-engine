@@ -1,6 +1,6 @@
-# Calvin 6.1.1 — Native C++ Port (Stage 19 continuation)
+# Calvin 6.1.1 — Native C++ Port (Stage 70)
 
-The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The original Java production/test source files, pom.xml and LICENSE remain at their original paths and are unchanged from the Stage 15 baseline.
+The native implementation remains in the intentionally **flat** `calvin/` directory. The native UCI identity and `--version` output both report `Calvin 6.1.1`. The Java production and test source trees remain at their original paths. The updated `src/main/java/com/kelseyde/calvin/evaluation/NNUE.java` is included from the latest repository upload; the new native C++ implementation is in `calvin/calvin.cpp`.
 
 ## Stage 10 result: ordered Java move-generation differential
 
@@ -26,11 +26,7 @@ The Stage 10 ordered move-generation corpus, Stage 11 zero-network search-mechan
 
 ## Required network
 
-The uploaded source archive does not contain the official `calvin1024_8b.nnue`. The required file is 12,589,120 bytes with SHA-256:
-
-`85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3`
-
-Place that **unchanged official file** at `src/main/resources/calvin1024_8b.nnue` or directly inside `calvin/`, or set `CALVIN_NET_FILE` / `-DCALVIN_NET_FILE=...`. CMake checks the exact size and hash before embedding. A missing or different file is rejected. No placeholder, zero-weight, or fabricated network is shipped.
+The updated Java source now selects `calvin1024_16b_hobbes_data.nnue`, a 16-bucket 768x1024 SCReLU model with horizontal mirroring, QA=255, QB=64 and output scale 153. The native C++ path in `calvin.cpp` has been ported to this layout. The uploaded source ZIP did not contain the 24 MB binary itself. The GitHub Actions workflow now downloads the exact file from the requested Arzam18 repository before the Android build, checks the expected payload/padded size and prints its SHA-256. For a local build, place the unmodified file at `src/main/resources/calvin1024_16b_hobbes_data.nnue` or directly inside `calvin/`, or set `CALVIN_NET_FILE`. The Java payload is 25,171,970 bytes; the native loader also accepts the 64-byte padded form, 25,172,032 bytes. After the first trusted download, pin its official hash using the repository variable `CALVIN_EXPECTED_NET_SHA256`. No synthetic network is shipped.
 
 ## Host build
 
@@ -194,7 +190,7 @@ The UCI lifecycle test now exercises repeated `stop`, `go ponder infinite` follo
 
 ### Stage 32 — NNUE SCReLU arithmetic parity
 
-The native SCReLU output layer now matches Java's signed 16-bit intermediate multiplication, 32-bit integer wrap/scaling, and lack of a final score clamp. Run `bash calvin/test-java-screlu.sh` for adversarial Java/native arithmetic checks (signed-short overflow and an output above +20,000 cp). Run `bash calvin/test-java-parallel.sh` for synthetic evaluation, incremental accumulator, Lazy SMP invariants and bounded search diagnostics. Both use deterministic synthetic networks; the official `calvin1024_8b.nnue` remains absent, so official-network evaluation and strength are not validated.
+The native SCReLU output layer now matches Java's signed 16-bit intermediate multiplication, 32-bit integer wrap/scaling, and lack of a final score clamp. Run `bash calvin/test-java-screlu.sh` for adversarial Java/native arithmetic checks (signed-short overflow and an output above +20,000 cp). Run `bash calvin/test-java-parallel.sh` for synthetic evaluation, incremental accumulator, Lazy SMP invariants and bounded search diagnostics. Both use deterministic synthetic networks; the official `calvin1024_16b_hobbes_data.nnue` remains absent, so official-network evaluation and strength are not validated.
 
 
 ## Stage 33 — multi-ply NNUE accumulator validation
@@ -224,3 +220,19 @@ The move-update path now uses the same four fused update forms as Java `Accumula
 ### Stage 38 — direct Java/native fused-accumulator differential
 
 `bash calvin/test-java-fused-accumulator.sh` compiles the preserved Java production sources and invokes the actual Java `Accumulator.apply()` methods for all four update forms. It compares a deterministic digest of all 1024 accumulator lanes against the native production fused kernel for 192 cases spanning both perspectives, mirrored/unmirrored indexing, and all four update shapes. The test uses deterministic synthetic feature weights; a valid-sized zero network resource is present only to initialize the Java class, not as an evaluation network. This closes the direct Java-runtime arithmetic comparison for these update forms, but does not validate official NNUE loading, complete search parity, or Android/AArch64 execution.
+
+
+### Stage 39 — move-generated NNUE update regression
+
+Run `bash calvin/test-native-move-generated-accumulator.sh` to exercise explicit quiet, capture, en-passant, promotion, standard castling, and Chess960 castling moves. The test compares the native incremental accumulator with a full rebuild, checks the resulting evaluation, and verifies undo restoration. It uses deterministic synthetic weights and is not an official-network evaluation or direct Java board-move runtime differential.
+
+Stage 40 adds `verifykingrefresh`, a focused regression for real white/black king moves that cross NNUE input buckets, cross the horizontal mirror axis, or stay within the same bucket/mirror state. Run `bash calvin/test-native-king-refresh.sh`. It checks the production refresh predicate, incremental-versus-full accumulator vectors, and undo restoration with deterministic synthetic weights.
+
+
+## Stage 41 — Java NNUE move-execution lifecycle regression
+
+- Added `JavaMoveExecutionParityDriver.java` and `test-java-move-execution-parity.sh`.
+- The driver invokes the original Java `NNUE.makeMove()` before `Board.makeMove()`, then compares both perspective accumulators against a newly constructed `NNUE(board)` full refresh. It repeats the comparison after `NNUE.unmakeMove()` and `Board.unmakeMove()`.
+- Eight fixtures cover quiet move, capture, en passant, quiet promotion, capture-promotion, standard castling, Chess960 castling, and a king transition crossing bucket/mirror state.
+- The test uses deterministic non-zero synthetic network weights. This validates Java incremental make/unmake lifecycle against Java full refresh; it is not a direct Java-vs-native accumulator-vector comparison and does not establish official-network parity.
+- Integrated the Java lifecycle test into `test-native.sh` when a JDK is available.

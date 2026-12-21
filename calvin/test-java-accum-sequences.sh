@@ -6,9 +6,9 @@ for tool in python3 g++; do command -v "$tool" >/dev/null || { echo "SKIP: requi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/run"
-python3 - "$TMP/run/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/run/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import random, struct, sys
-buckets, features, hidden = 8, 768, 1024
+buckets, features, hidden = 16, 768, 1024
 count = buckets * features * hidden + hidden + 2 * hidden + 1
 rng = random.Random(0xC0A1A11)
 with open(sys.argv[1], 'wb') as f:

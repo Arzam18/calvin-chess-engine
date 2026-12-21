@@ -6,19 +6,19 @@ for tool in javac java g++; do command -v "$tool" >/dev/null || { echo "SKIP: re
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native-wrap" "$TMP/native-no-clamp" "$TMP/java-wrap" "$TMP/java-no-clamp"
-python3 - "$TMP/java-wrap/calvin1024_8b.nnue" "$TMP/native-wrap/calvin1024_8b.nnue" "$TMP/java-no-clamp/calvin1024_8b.nnue" "$TMP/native-no-clamp/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/java-wrap/calvin1024_16b_hobbes_data.nnue" "$TMP/native-wrap/calvin1024_16b_hobbes_data.nnue" "$TMP/java-no-clamp/calvin1024_16b_hobbes_data.nnue" "$TMP/native-no-clamp/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, struct, sys
-buckets, features, hidden = 8, 768, 1024
+buckets, features, hidden = 16, 768, 1024
 size = (buckets * features * hidden + hidden + 2 * hidden + 1) * 2
 weights_bytes = buckets * features * hidden * 2
 output_offset = weights_bytes + hidden * 2
 for index, path in enumerate(sys.argv[1:]):
     out = bytearray(size)
-    struct.pack_into('<64h', out, weights_bytes, *([255] * 64))  # clipped active lanes
+    struct.pack_into('<96h', out, weights_bytes, *([255] * 96))  # 96 clipped active lanes
     if index < 2:
         struct.pack_into('<h', out, output_offset, 200)  # signed-short overflow
     else:
-        struct.pack_into('<64h', out, output_offset, *([32767] * 64))  # >20,000 cp
+        struct.pack_into('<96h', out, output_offset, *([128] * 96))  # >20,000 cp with QA=255 and scale=153
     pathlib.Path(path).write_bytes(out)
 PY
 find "$ROOT/src/main/java" -name '*.java' -print0 | xargs -0 javac --add-modules jdk.incubator.vector -d "$TMP/classes"
@@ -35,7 +35,7 @@ fens = [
 ]
 def compare(binary, cwd, java_cwd, min_score=None):
     commands=[]; expected=[]
-    shutil.copyfile(java_cwd + '/calvin1024_8b.nnue', classes + '/calvin1024_8b.nnue')
+    shutil.copyfile(java_cwd + '/calvin1024_16b_hobbes_data.nnue', classes + '/calvin1024_16b_hobbes_data.nnue')
     for fen in fens:
         j=subprocess.run(base+['com.kelseyde.calvin.search.JavaEvalParityDriver',fen],cwd=java_cwd,text=True,capture_output=True,timeout=90)
         if j.returncode != 0: raise SystemExit(f'Java eval failed: {j.stderr}')

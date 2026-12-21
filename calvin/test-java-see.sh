@@ -8,9 +8,9 @@ done
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native"
-python3 - "$TMP/classes/calvin1024_8b.nnue" "$TMP/native/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/classes/calvin1024_16b_hobbes_data.nnue" "$TMP/native/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib,sys
-size=(8*768*1024+1024+2*1024+1)*2
+size=(16*768*1024+1024+2*1024+1)*2
 for name in sys.argv[1:]: pathlib.Path(name).write_bytes(bytes(size))
 PY
 find "$ROOT/src/main/java" -name '*.java' -print0 | xargs -0 javac --add-modules jdk.incubator.vector -d "$TMP/classes"

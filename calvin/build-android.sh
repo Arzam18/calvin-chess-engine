@@ -20,26 +20,35 @@ if [[ ! -x "$CLANG" ]]; then echo "ERROR: Missing compiler: $CLANG" >&2; exit 2;
 # Accept either the flat native-folder copy or the original Java resource path.
 NET="${CALVIN_NET_FILE:-}"
 if [[ -z "$NET" ]]; then
-  if [[ -f "$ROOT/calvin1024_8b.nnue" ]]; then
-    NET="$ROOT/calvin1024_8b.nnue"
-  elif [[ -f "$ROOT/../src/main/resources/calvin1024_8b.nnue" ]]; then
-    NET="$ROOT/../src/main/resources/calvin1024_8b.nnue"
+  if [[ -f "$ROOT/calvin1024_16b_hobbes_data.nnue" ]]; then
+    NET="$ROOT/calvin1024_16b_hobbes_data.nnue"
+  elif [[ -f "$ROOT/../src/main/resources/calvin1024_16b_hobbes_data.nnue" ]]; then
+    NET="$ROOT/../src/main/resources/calvin1024_16b_hobbes_data.nnue"
   fi
 fi
 if [[ -z "$NET" || ! -f "$NET" ]]; then
-  echo "ERROR: Missing original Calvin network calvin1024_8b.nnue." >&2
+  echo "ERROR: Missing original Calvin network calvin1024_16b_hobbes_data.nnue." >&2
   echo "Place it in calvin/ or src/main/resources/, or set CALVIN_NET_FILE." >&2
   echo "This uploaded ZIP does not contain the NNUE file." >&2
   exit 2
 fi
 NET_SIZE="$(stat -c '%s' "$NET")"
 NET_SHA="$(sha256sum "$NET" | awk '{print $1}')"
-if [[ "$NET_SIZE" != "12589120" || "$NET_SHA" != "85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3" ]]; then
-  echo "ERROR: Calvin NNUE file does not match the source snapshot." >&2
-  echo "Expected: 12589120 bytes, SHA-256 85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3" >&2
-  echo "Actual:   ${NET_SIZE} bytes, SHA-256 ${NET_SHA}" >&2
+PAYLOAD_SIZE=$(( (16 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2 ))
+PADDED_SIZE=$(( (PAYLOAD_SIZE + 63) / 64 * 64 ))
+if [[ "$NET_SIZE" != "$PAYLOAD_SIZE" && "$NET_SIZE" != "$PADDED_SIZE" ]]; then
+  echo "ERROR: Calvin 16-bucket NNUE has the wrong byte length." >&2
+  echo "Expected payload: ${PAYLOAD_SIZE}; or 64-byte padded: ${PADDED_SIZE}" >&2
+  echo "Actual: ${NET_SIZE}; SHA-256: ${NET_SHA}" >&2
   exit 2
 fi
+if [[ -n "${CALVIN_EXPECTED_NET_SHA256:-}" && "$NET_SHA" != "$CALVIN_EXPECTED_NET_SHA256" ]]; then
+  echo "ERROR: NNUE SHA-256 does not match CALVIN_EXPECTED_NET_SHA256." >&2
+  echo "Expected: ${CALVIN_EXPECTED_NET_SHA256}" >&2
+  echo "Actual:   ${NET_SHA}" >&2
+  exit 2
+fi
+echo "Using Calvin 16-bucket NNUE: ${NET_SIZE} bytes, SHA-256 ${NET_SHA}"
 EMBED="$OUT/calvin_embed.S"
 sed "s|@CALVIN_NET_PATH@|$NET|g" "$ROOT/calvin_embed.S.in" > "$EMBED"
 "$CLANG" -std=c++17 -O3 -DNDEBUG -fno-rtti \

@@ -6,9 +6,9 @@ for tool in javac java g++ python3; do command -v "$tool" >/dev/null 2>&1 || { e
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native"
-python3 - "$TMP/classes/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/classes/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, struct, sys
-buckets, inputs, hidden = 8, 768, 1024
+buckets, inputs, hidden = 16, 768, 1024
 size = (buckets * inputs * hidden + hidden + 2 * hidden + 1) * 2
 buf = bytearray(size)
 # Valid-sized deterministic zero network; only Accumulator.apply() is under test.

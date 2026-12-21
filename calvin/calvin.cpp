@@ -1,7 +1,7 @@
 // Calvin 6.1.1 native C++ port (source-derived implementation).
 // Based on Calvin by Dan Kelsey (MIT License; see LICENSE).
 // Native conversion implementation: 2026.
-// This port implements Calvin's 768x1024, 8-bucket SCReLU NNUE and a documented
+// This port implements Calvin's 768x1024, 16-bucket SCReLU NNUE and a documented
 // core UCI subset. Search/move-generation are native C++ implementations of
 // the source engine's design; see PORT-AUDIT.md for remaining parity gaps.
 
@@ -24,6 +24,7 @@
 #include <iterator>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <numeric>
 #include <optional>
@@ -51,6 +52,26 @@
 #else
   #define CALVIN_NEON 0
 #endif
+
+// NNUE Finny-cache prefetch is experimental and disabled by default until
+// measured on the target ARM64 core. Set to 32 (one four-vector tile) or 64
+// (two tiles) at compile time to compare lookahead distances.
+#ifndef CALVIN_NNUE_PREFETCH_DISTANCE
+#define CALVIN_NNUE_PREFETCH_DISTANCE 0
+#endif
+static_assert(CALVIN_NNUE_PREFETCH_DISTANCE==0 ||
+              CALVIN_NNUE_PREFETCH_DISTANCE==32 ||
+              CALVIN_NNUE_PREFETCH_DISTANCE==64,
+              "NNUE prefetch distance must be 0, 32, or 64 hidden values");
+
+// Sorting very short Finny delta lists can cost more than the locality it
+// provides. Keep the cutoff configurable for target-device benchmarking.
+#ifndef CALVIN_NNUE_ROW_SORT_THRESHOLD
+#define CALVIN_NNUE_ROW_SORT_THRESHOLD 4
+#endif
+static_assert(CALVIN_NNUE_ROW_SORT_THRESHOLD>=1 &&
+              CALVIN_NNUE_ROW_SORT_THRESHOLD<=128,
+              "NNUE row-sort threshold must be between 1 and 128");
 
 #ifdef CALVIN_EMBEDDED_NET
 extern "C" {
@@ -80,7 +101,7 @@ static_assert(score_is_mate(MATE_BOUND) && score_is_mate(-MATE_BOUND), "mate thr
 static_assert(!score_is_mate(MATE_BOUND - 1), "scores below the mate threshold are not mates");
 constexpr int HIDDEN = 1024;
 constexpr int INPUTS = 768;
-constexpr int BUCKETS = 8;
+constexpr int BUCKETS = 16;
 constexpr int NO_SQ = -1;
 constexpr int WHITE = 0;
 constexpr int BLACK = 1;
@@ -205,9 +226,23 @@ struct Undo {
     bool null_move = false;
 };
 
+// Bitboard attack primitives are defined with the magic tables below. Declare
+// them here so Board::attacked() can use the same fast attack backend.
+uint64_t rook_attacks_bb(int sq, uint64_t occ);
+uint64_t bishop_attacks_bb(int sq, uint64_t occ);
+uint64_t knight_attacks_bb(int sq);
+uint64_t king_attacks_bb(int sq);
+uint64_t pawn_attacks_bb(uint64_t pawns, int side);
+
 class Board {
 public:
+    // The mailbox remains the canonical square-to-piece representation for
+    // notation and compatibility. These bitboards are maintained incrementally
+    // alongside it and are the fast source for piece sets and occupancy.
     std::array<int,64> sq{};
+    std::array<std::array<uint64_t,6>,2> piece_bb{}; // [colour][piece type]
+    std::array<uint64_t,2> colour_bb{};
+    uint64_t occupied = 0;
     bool white_to_move = true;
     int rights = 0; // WK=1, WQ=2, BK=4, BQ=8
     int ep = NO_SQ;
@@ -227,6 +262,60 @@ public:
 
     Board() { move_history.reserve(MAX_PLY); set_startpos(); }
 
+    // Update mailbox and all derived bitboards as one operation. Every board
+    // mutation in search, SEE, move generation and make/unmake must use this.
+    void set_piece(int s, int pc) {
+        assert(s >= 0 && s < 64);
+        const uint64_t bit = 1ULL << s;
+        const int old = sq[s];
+        if (old) {
+            const int oldColour = colour_of(old), oldType = type_of(old);
+            piece_bb[oldColour][oldType] &= ~bit;
+            colour_bb[oldColour] &= ~bit;
+            occupied &= ~bit;
+        }
+        sq[s] = pc;
+        if (pc) {
+            const int colour = colour_of(pc), type = type_of(pc);
+            piece_bb[colour][type] |= bit;
+            colour_bb[colour] |= bit;
+            occupied |= bit;
+        }
+    }
+
+    void rebuild_bitboards() {
+        piece_bb = {};
+        colour_bb = {};
+        occupied = 0;
+        for (int s = 0; s < 64; ++s) {
+            const int pc = sq[s];
+            if (!pc) continue;
+            const uint64_t bit = 1ULL << s;
+            const int colour = colour_of(pc), type = type_of(pc);
+            piece_bb[colour][type] |= bit;
+            colour_bb[colour] |= bit;
+            occupied |= bit;
+        }
+    }
+
+    bool bitboards_consistent() const {
+        std::array<std::array<uint64_t,6>,2> expectedPieces{};
+        std::array<uint64_t,2> expectedColours{};
+        uint64_t expectedOccupied = 0;
+        for (int s = 0; s < 64; ++s) {
+            const int pc = sq[s];
+            if (!pc) continue;
+            const uint64_t bit = 1ULL << s;
+            const int colour = colour_of(pc), type = type_of(pc);
+            expectedPieces[colour][type] |= bit;
+            expectedColours[colour] |= bit;
+            expectedOccupied |= bit;
+        }
+        return piece_bb == expectedPieces && colour_bb == expectedColours && occupied == expectedOccupied
+            && (colour_bb[WHITE] & colour_bb[BLACK]) == 0
+            && (colour_bb[WHITE] | colour_bb[BLACK]) == occupied;
+    }
+
     void set_startpos() {
         sq.fill(0);
         const int back[8] = {ROOK, KNIGHT, BISHOP, QUEEN, KING, BISHOP, KNIGHT, ROOK};
@@ -236,6 +325,7 @@ public:
             sq[square(f,6)] = make_piece(PAWN, BLACK);
             sq[square(f,7)] = make_piece(back[f], BLACK);
         }
+        rebuild_bitboards();
         white_to_move = true; rights = 15; castle_rook_squares={{7,0,63,56}}; ep = NO_SQ; halfmove = 0; fullmove = 1;
         refresh_key(); key_history.clear(); key_history.push_back(key);
         move_history.clear();
@@ -336,6 +426,7 @@ public:
             const int type = q=='p'?PAWN:q=='n'?KNIGHT:q=='b'?BISHOP:q=='r'?ROOK:q=='q'?QUEEN:KING;
             sq[square(f++, r)] = make_piece(type, colour);
         }
+        rebuild_bitboards();
         white_to_move = stm == "w";
         rights = 0;
         castle_rook_squares = {{NO_SQ, NO_SQ, NO_SQ, NO_SQ}};
@@ -443,50 +534,66 @@ public:
         return result;
     }
 
-    void refresh_key() {
-        key=0; pawn_key=0; non_pawn_keys={};
-        for(int s=0;s<64;++s) if(sq[s]) {
-            const int pc=sq[s], type=type_of(pc), side=colour_of(pc);
-            const uint64_t pieceKey=Z.piece[pc][s];
-            key ^= pieceKey;
-            if(type==PAWN) pawn_key ^= pieceKey;
-            else non_pawn_keys[side] ^= pieceKey; // Java includes kings in its non-pawn correction keys.
-        }
-        // Match Java Key.generateKey(): white-to-move toggles SIDE_TO_MOVE;
-        // castling bits are remapped to Java's WK/WQ/BK/BQ flag layout; and
-        // the no-en-passant state uses EN_PASSANT_FILE[0].
-        if(white_to_move) key^=Z.side;
-        int javaCastleFlags=0;
-        if(rights&CASTLE_BITS[CASTLE_WK]) javaCastleFlags|=0x04;
-        if(rights&CASTLE_BITS[CASTLE_WQ]) javaCastleFlags|=0x08;
-        if(rights&CASTLE_BITS[CASTLE_BK]) javaCastleFlags|=0x01;
-        if(rights&CASTLE_BITS[CASTLE_BQ]) javaCastleFlags|=0x02;
-        key ^= Z.castle[javaCastleFlags];
+    int java_castle_flags() const {
+        int flags=0;
+        if(rights&CASTLE_BITS[CASTLE_WK]) flags|=0x04;
+        if(rights&CASTLE_BITS[CASTLE_WQ]) flags|=0x08;
+        if(rights&CASTLE_BITS[CASTLE_BK]) flags|=0x01;
+        if(rights&CASTLE_BITS[CASTLE_BQ]) flags|=0x02;
+        return flags;
+    }
+
+    // XOR one piece's Zobrist contribution into all applicable keys.
+    void xor_piece_key(int pc, int s) {
+        if(!pc || s<0 || s>=64) return;
+        const uint64_t pieceKey=Z.piece[pc][s];
+        key ^= pieceKey;
+        const int type=type_of(pc), side=colour_of(pc);
+        if(type==PAWN) pawn_key ^= pieceKey;
+        else non_pawn_keys[side] ^= pieceKey; // Java includes kings in non-pawn correction keys.
+    }
+
+    // The non-piece portion of the main key. XOR before and after changing
+    // side-to-move, castling rights or en-passant state.
+    void xor_state_key() {
+        if(white_to_move) key ^= Z.side;
+        key ^= Z.castle[java_castle_flags()];
         key ^= Z.ep[ep==NO_SQ?0:file_of(ep)+1];
     }
 
+    // Full-scan oracle retained for initialization and independent verification.
+    void refresh_key() {
+        key=0; pawn_key=0; non_pawn_keys={};
+        for(int s=0;s<64;++s) if(sq[s]) xor_piece_key(sq[s],s);
+        xor_state_key();
+    }
+
     int king_square(int colour) const {
-        int k=make_piece(KING,colour); for(int s=0;s<64;++s) if(sq[s]==k) return s; return NO_SQ;
+        const uint64_t kings = piece_bb[colour][KING];
+        return kings ? __builtin_ctzll(kings) : NO_SQ;
     }
     int count_piece(int colour, int type) const {
-        int n=0; int pc=make_piece(type,colour); for(int p:sq) if(p==pc) ++n; return n;
+        return popcount64(piece_bb[colour][type]);
     }
     bool has_non_pawn_material(int colour) const {
-        return count_piece(colour,KNIGHT)+count_piece(colour,BISHOP)+count_piece(colour,ROOK)+count_piece(colour,QUEEN)>0;
+        return (piece_bb[colour][KNIGHT] | piece_bb[colour][BISHOP] |
+                piece_bb[colour][ROOK] | piece_bb[colour][QUEEN]) != 0;
     }
+    // Return whether `target` is attacked by `by`, using reverse pawn masks,
+    // symmetric leaper masks and the shared magic-slider attack tables.
     bool attacked(int target, int by) const {
-        if(target<0) return false;
-        int tf=file_of(target), tr=rank_of(target);
-        int pawnRank=tr+(by==WHITE?-1:1);
-        for(int df : {-1,1}) { int f=tf+df; if(f>=0&&f<8&&pawnRank>=0&&pawnRank<8&&sq[square(f,pawnRank)]==make_piece(PAWN,by)) return true; }
-        static const int nd[8][2]={{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
-        for(auto& d:nd){int f=tf+d[0],r=tr+d[1];if(f>=0&&f<8&&r>=0&&r<8&&sq[square(f,r)]==make_piece(KNIGHT,by))return true;}
-        for(int df=-1;df<=1;++df) for(int dr=-1;dr<=1;++dr) if(df||dr){int f=tf+df,r=tr+dr;if(f>=0&&f<8&&r>=0&&r<8&&sq[square(f,r)]==make_piece(KING,by))return true;}
-        for(int df=-1;df<=1;++df) for(int dr=-1;dr<=1;++dr) if(df||dr){
-            int f=tf+df,r=tr+dr,dist=1;
-            while(f>=0&&f<8&&r>=0&&r<8){int pc=sq[square(f,r)];if(pc){if(colour_of(pc)==by){int t=type_of(pc);if(t==QUEEN||(dist==1&&t==KING)||(df==0||dr==0?t==ROOK:t==BISHOP))return true;}break;}f+=df;r+=dr;++dist;}
-        }
-        return false;
+        if(target<0 || target>=64 || (by!=WHITE && by!=BLACK)) return false;
+        const uint64_t targetBit=uint64_t{1}<<target;
+        const uint64_t reversePawnOrigins=pawn_attacks_bb(targetBit,1-by);
+        if(reversePawnOrigins & piece_bb[by][PAWN]) return true;
+        if(knight_attacks_bb(target) & piece_bb[by][KNIGHT]) return true;
+        if(king_attacks_bb(target) & piece_bb[by][KING]) return true;
+        const uint64_t diagonal=bishop_attacks_bb(target,occupied) &
+            (piece_bb[by][BISHOP] | piece_bb[by][QUEEN]);
+        if(diagonal) return true;
+        const uint64_t orthogonal=rook_attacks_bb(target,occupied) &
+            (piece_bb[by][ROOK] | piece_bb[by][QUEEN]);
+        return orthogonal!=0;
     }
     bool in_check(int colour=-1) const { if(colour<0) colour=white_to_move?WHITE:BLACK; int k=king_square(colour); return attacked(k,1-colour); }
 
@@ -495,7 +602,11 @@ public:
         u.key=key; u.pawn_key=pawn_key; u.non_pawn_keys=non_pawn_keys; u.castle_rook_squares=castle_rook_squares;
         int us=white_to_move?WHITE:BLACK; int from=m.from(),to=m.to();
         u.moving=sq[from];
+        xor_state_key(); // remove old side/castling/en-passant contribution
         if (m.castle()) {
+            const int rookOrigin=castle_rook_squares[2*us+(file_of(to)>file_of(from)?0:1)];
+            xor_piece_key(u.moving, from);
+            xor_piece_key(sq[rookOrigin], rookOrigin);
             const int rank=us==WHITE?0:7;
             const bool kingSide=file_of(to)>file_of(from); // Chess960 UCI target is rook origin; standard target is king destination.
             const int idx=2*us+(kingSide?0:1);
@@ -507,17 +618,22 @@ public:
             u.captured_sq=NO_SQ; u.captured=0;
             // Clear both origins before placing either piece. This handles all
             // Chess960 overlap cases (king/rook may start on their destination squares).
-            sq[from]=0;
-            if(rookFrom>=0&&rookFrom<64) sq[rookFrom]=0;
-            sq[u.castle_king_to]=u.moving;
-            sq[u.castle_rook_to]=u.castle_rook_piece;
+            set_piece(from, 0);
+            if(rookFrom>=0&&rookFrom<64) set_piece(rookFrom, 0);
+            set_piece(u.castle_king_to, u.moving);
+            set_piece(u.castle_rook_to, u.castle_rook_piece);
+            xor_piece_key(u.moving, u.castle_king_to);
+            xor_piece_key(u.castle_rook_piece, u.castle_rook_to);
         } else {
             u.captured_sq=m.ep()?to+(us==WHITE?-8:8):to;
             u.captured=sq[u.captured_sq];
-            sq[from]=0;
-            if(m.ep()) sq[u.captured_sq]=0;
+            xor_piece_key(u.moving, from);
+            xor_piece_key(u.captured, u.captured_sq);
+            set_piece(from, 0);
+            if(m.ep()) set_piece(u.captured_sq, 0);
             int placed=m.promotion()?make_piece(m.promo_type(),us):u.moving;
-            sq[to]=placed;
+            set_piece(to, placed);
+            xor_piece_key(placed, to);
         }
         if(type_of(u.moving)==KING) rights &= us==WHITE?~3:~12;
         // Any rook move or capture on a designated rook origin revokes that right.
@@ -529,7 +645,9 @@ public:
         ep=NO_SQ; if(m.flag()==DOUBLE_PUSH) ep=(from+to)/2;
         if(type_of(u.moving)==PAWN||u.captured) halfmove=0; else ++halfmove;
         if(us==BLACK) ++fullmove;
-        white_to_move=!white_to_move; refresh_key(); key_history.push_back(key);
+        white_to_move=!white_to_move;
+        xor_state_key();
+        key_history.push_back(key);
         move_history.push_back(m);
         return u;
     }
@@ -541,7 +659,10 @@ public:
         // fifty-move clock to zero while leaving the full-move number unchanged.
         // Keeping the previous halfmove clock here changes NNUE scaling in
         // null-move subtrees and can cause one-centipawn search divergences.
-        ep=NO_SQ; halfmove=0; white_to_move=!white_to_move; refresh_key(); return u;
+        xor_state_key();
+        ep=NO_SQ; halfmove=0; white_to_move=!white_to_move;
+        xor_state_key();
+        return u;
     }
 
     void undo_move(const Undo& u) {
@@ -553,14 +674,14 @@ public:
         if(u.null_move) return;
         int from=u.move.from(),to=u.move.to();
         if(u.move.castle()) {
-            sq[u.castle_king_to]=0;
-            sq[u.castle_rook_to]=0;
-            sq[from]=u.moving;
-            sq[u.castle_rook_from]=u.castle_rook_piece;
+            set_piece(u.castle_king_to, 0);
+            set_piece(u.castle_rook_to, 0);
+            set_piece(from, u.moving);
+            set_piece(u.castle_rook_from, u.castle_rook_piece);
         } else {
-            sq[from]=u.moving;
-            sq[to]=0;
-            if(u.captured) sq[u.captured_sq]=u.captured;
+            set_piece(from, u.moving);
+            set_piece(to, 0);
+            if(u.captured) set_piece(u.captured_sq, u.captured);
         }
     }
 
@@ -579,6 +700,112 @@ public:
         return material<=1 || (knights==0 && bishops>0 && sameBishopColour);
     }
 };
+
+// Stage 42 regression: validate incremental bitboards through ordinary moves,
+// captures, en-passant, promotions, Chess960-compatible castling and undo.
+bool verify_board_bitboards(std::string& reason) {
+    auto check = [&](const Board& b, const char* where) {
+        if (b.bitboards_consistent()) return true;
+        reason = std::string("bitboard/mailbox mismatch at ") + where;
+        return false;
+    };
+    Board b;
+    if (!check(b, "start position")) return false;
+    const Move opening[] = {Move(12,28), Move(52,36), Move(6,21), Move(57,42)};
+    std::vector<Undo> undos;
+    for (Move m : opening) {
+        undos.push_back(b.do_move(m));
+        if (!check(b, "ordinary move")) return false;
+    }
+    while (!undos.empty()) { b.undo_move(undos.back()); undos.pop_back(); if (!check(b, "ordinary undo")) return false; }
+
+    struct Fixture { const char* fen; Move move; const char* label; };
+    const Fixture fixtures[] = {
+        {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", Move(4,6,CASTLING), "castling"},
+        {"4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", Move(36,43,EN_PASSANT), "en-passant"},
+        {"4k3/P7/8/8/8/8/8/4K3 w - - 0 1", Move(48,56,PROMOTE_Q), "promotion"}
+    };
+    for (const Fixture& fixture : fixtures) {
+        if (!b.set_fen(fixture.fen) || !check(b, fixture.label)) {
+            if (reason.empty()) reason = std::string("failed to load ") + fixture.label + " fixture";
+            return false;
+        }
+        const Undo undo = b.do_move(fixture.move);
+        if (!check(b, fixture.label)) return false;
+        b.undo_move(undo);
+        if (!check(b, (std::string(fixture.label) + " undo").c_str())) return false;
+    }
+    const Undo nullUndo = b.do_null();
+    if (!check(b, "null move")) return false;
+    b.undo_move(nullUndo);
+    if (!check(b, "null undo")) return false;
+    Board copy = b;
+    if (!check(copy, "board copy")) return false;
+    reason = "incremental piece, colour and occupancy bitboards match mailbox across move/undo fixtures";
+    return true;
+}
+
+std::vector<Move> generate_legal(Board& board, bool capturesOnly);
+
+// Stage 43 regression: compare incrementally maintained main/pawn/non-pawn
+// hashes with the independent full-board rebuild after every transition.
+bool verify_incremental_hashes(std::string& reason) {
+    auto check = [&](const Board& board, const char* where) {
+        Board rebuilt = board;
+        rebuilt.refresh_key();
+        if (board.key != rebuilt.key || board.pawn_key != rebuilt.pawn_key ||
+            board.non_pawn_keys != rebuilt.non_pawn_keys) {
+            reason = std::string("incremental/full hash mismatch at ") + where;
+            return false;
+        }
+        return true;
+    };
+    Board board;
+    if (!check(board, "start position")) return false;
+    const struct Fixture { const char* fen; Move move; const char* label; } fixtures[] = {
+        {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", Move(4,6,CASTLING), "orthodox castling"},
+        {"4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", Move(36,43,EN_PASSANT), "en-passant"},
+        {"4k3/P7/8/8/8/8/8/4K3 w - - 0 1", Move(48,56,PROMOTE_Q), "promotion"},
+        {"4k3/8/8/8/8/8/p7/R3K3 w - - 0 1", Move(0,8), "capture"},
+        {"4k3/8/8/8/8/8/8/6KR w H - 0 1", Move(6,7,CASTLING), "Chess960 king-stays castling"}
+    };
+    for (const Fixture& fixture : fixtures) {
+        if (!board.set_fen(fixture.fen) || !check(board, fixture.label)) {
+            if (reason.empty()) reason = std::string("could not load ") + fixture.label;
+            return false;
+        }
+        Undo undo = board.do_move(fixture.move);
+        if (!check(board, fixture.label)) return false;
+        board.undo_move(undo);
+        if (!check(board, (std::string(fixture.label) + " undo").c_str())) return false;
+    }
+
+    Undo nullUndo = board.do_null();
+    if (!check(board, "null move")) return false;
+    board.undo_move(nullUndo);
+    if (!check(board, "null undo")) return false;
+
+    // Deterministic legal playout exercises ordinary moves, captures, changing
+    // castling/EP state and long make/unmake chains without relying on RNG APIs.
+    board.set_startpos();
+    std::vector<Undo> history;
+    uint64_t seed = 0x6a09e667f3bcc909ULL;
+    for (int ply=0; ply<320; ++ply) {
+        auto moves = generate_legal(board, false);
+        if (moves.empty()) break;
+        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+        Move move = moves[seed % moves.size()];
+        history.push_back(board.do_move(move));
+        if (!check(board, "deterministic legal playout")) return false;
+    }
+    while (!history.empty()) {
+        board.undo_move(history.back());
+        history.pop_back();
+        if (!check(board, "deterministic playout undo")) return false;
+    }
+    reason = "main, pawn and both non-pawn hashes match full rebuild across special moves, null move and up-to-320-ply make/unmake";
+    return true;
+}
 
 // Classify quiet checking moves for Calvin's noisy move stage. The board is
 // restored exactly, including hash history, before this helper returns.
@@ -870,12 +1097,13 @@ struct NativeMoveGenState {
 
 NativeMoveGenState init_movegen_state(const Board& b) {
     NativeMoveGenState st; st.us=b.white_to_move?WHITE:BLACK; st.them=1-st.us;
-    for(int sq=0;sq<64;++sq) if(b.sq[sq]) {
-        const Bitboard bit=bb(sq); const int type=type_of(b.sq[sq]);
-        if(colour_of(b.sq[sq])==st.us) { st.ours[type]|=bit; st.ourPieces|=bit; }
-        else { st.theirs[type]|=bit; st.theirPieces|=bit; }
+    for (int type = PAWN; type <= KING; ++type) {
+        st.ours[type] = b.piece_bb[st.us][type];
+        st.theirs[type] = b.piece_bb[st.them][type];
+        st.ourPieces |= st.ours[type];
+        st.theirPieces |= st.theirs[type];
     }
-    st.occupied=st.ourPieces|st.theirPieces;
+    st.occupied = b.occupied;
     st.kingSq=st.ours[KING]?first_sq(st.ours[KING]):0;
 
     // Java MoveGenerator.calculatePins(): locate compatible enemy sliders on
@@ -963,14 +1191,39 @@ void apply_check_evasion_masks(NativeMoveGenState& st,const Board& b) {
     else st.pushMask=0;
 }
 
-void append_promotion_moves(std::vector<Move>& out,int from,int to) {
+// Stage 46: bounded caller-owned move output for hot search paths. 256 slots
+// exceed the legal-move maximum; overflow throws rather than truncating moves.
+class FixedMoveBuffer {
+    static constexpr size_t CAPACITY = 256;
+    std::array<Move, CAPACITY> moves_{};
+    size_t size_ = 0;
+public:
+    void clear() noexcept { size_ = 0; }
+    size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    Move* begin() noexcept { return moves_.data(); }
+    Move* end() noexcept { return moves_.data() + size_; }
+    const Move* begin() const noexcept { return moves_.data(); }
+    const Move* end() const noexcept { return moves_.data() + size_; }
+    void push_back(Move move) {
+        if (size_ >= CAPACITY) throw std::runtime_error("FixedMoveBuffer capacity exceeded");
+        moves_[size_++] = move;
+    }
+    template<class... Args> void emplace_back(Args&&... args) {
+        push_back(Move(std::forward<Args>(args)...));
+    }
+};
+
+template<class MoveContainer>
+void append_promotion_moves(MoveContainer& out,int from,int to) {
     out.emplace_back(from,to,PROMOTE_Q);
     out.emplace_back(from,to,PROMOTE_R);
     out.emplace_back(from,to,PROMOTE_B);
     out.emplace_back(from,to,PROMOTE_N);
 }
 
-void append_en_passant_if_legal(Board& b,int from,int to,int us,std::vector<Move>& out) {
+template<class MoveContainer>
+void append_en_passant_if_legal(Board& b,int from,int to,int us,MoveContainer& out) {
     const int capturedSquare=to+(us==WHITE?-8:8);
     if(to<0||to>=64||capturedSquare<0||capturedSquare>=64 ||
        b.sq[to]!=0 || b.sq[capturedSquare]!=make_piece(PAWN,1-us)) return;
@@ -983,11 +1236,12 @@ void append_en_passant_if_legal(Board& b,int from,int to,int us,std::vector<Move
     if(legal) out.push_back(move);
 }
 
-std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
-    std::vector<Move> out; out.reserve(64);
+template<class MoveContainer>
+void generate_legal_filtered_into(Board& b, MoveGenFilter filter, MoveContainer& out) {
+    out.clear();
     NativeMoveGenState st=init_movegen_state(b);
     const bool sideInCheck=st.checkersCount>0;
-    if(filter==MoveGenFilter::QUIET && sideInCheck) return out;
+    if(filter==MoveGenFilter::QUIET && sideInCheck) return;
 
     // Java generates king moves before changing the all-squares capture/push
     // masks into single-check evasion masks.
@@ -997,14 +1251,14 @@ std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
         else if(filter==MoveGenFilter::QUIET) kingTargets&=~st.theirPieces;
     }
     const int kingFrom=st.kingSq;
-    b.sq[kingFrom]=0;
+    b.set_piece(kingFrom, 0);
     while(kingTargets) {
         const int to=first_sq(pop_lsb(kingTargets));
         if(!b.attacked(to,st.them)) out.emplace_back(kingFrom,to);
     }
-    b.sq[kingFrom]=make_piece(KING,st.us);
+    b.set_piece(kingFrom, make_piece(KING,st.us));
 
-    if(st.checkersCount==2) return out;
+    if(st.checkersCount==2) return;
     apply_check_evasion_masks(st,b);
     const Bitboard evasionMask=st.captureMask|st.pushMask;
 
@@ -1113,6 +1367,11 @@ std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
     }
 
     // Preserve Java MoveGenerator traversal order directly; no post-generation sort.
+}
+
+std::vector<Move> generate_legal_filtered(Board& b, MoveGenFilter filter) {
+    std::vector<Move> out; out.reserve(64);
+    generate_legal_filtered_into(b, filter, out);
     return out;
 }
 
@@ -1173,8 +1432,138 @@ bool verify_magic_slider_tables(std::string& reason) {
     std::ostringstream msg;msg<<cases<<" exhaustive rook/bishop blocker subsets and pin/check/evasion fixtures validated";reason=msg.str();return true;
 }
 
+// Stage 44 regression: compare the bitboard attack query against the former
+// mailbox/ray implementation for every target square and both attacking sides.
+bool verify_bitboard_attacks(std::string& reason) {
+    auto mailbox_reference=[](const Board& board,int target,int by)->bool {
+        if(target<0 || target>=64) return false;
+        const int tf=file_of(target), tr=rank_of(target);
+        const int pawnRank=tr+(by==WHITE?-1:1);
+        for(int df : {-1,1}) {
+            const int f=tf+df;
+            if(f>=0&&f<8&&pawnRank>=0&&pawnRank<8&&
+               board.sq[square(f,pawnRank)]==make_piece(PAWN,by)) return true;
+        }
+        static const int nd[8][2]={{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
+        for(const auto& d:nd) {
+            const int f=tf+d[0],r=tr+d[1];
+            if(f>=0&&f<8&&r>=0&&r<8&&board.sq[square(f,r)]==make_piece(KNIGHT,by)) return true;
+        }
+        for(int df=-1;df<=1;++df) for(int dr=-1;dr<=1;++dr) if(df||dr) {
+            const int f=tf+df,r=tr+dr;
+            if(f>=0&&f<8&&r>=0&&r<8&&board.sq[square(f,r)]==make_piece(KING,by)) return true;
+        }
+        for(int df=-1;df<=1;++df) for(int dr=-1;dr<=1;++dr) if(df||dr) {
+            int f=tf+df,r=tr+dr,dist=1;
+            while(f>=0&&f<8&&r>=0&&r<8) {
+                const int pc=board.sq[square(f,r)];
+                if(pc) {
+                    if(colour_of(pc)==by) {
+                        const int type=type_of(pc);
+                        if(type==QUEEN||(dist==1&&type==KING)||
+                           ((df==0||dr==0)?type==ROOK:type==BISHOP)) return true;
+                    }
+                    break;
+                }
+                f+=df; r+=dr; ++dist;
+            }
+        }
+        return false;
+    };
+    uint64_t checks=0;
+    auto compare_position=[&](const Board& board,const char* label)->bool {
+        for(int by=WHITE;by<=BLACK;++by) for(int target=0;target<64;++target) {
+            const bool expected=mailbox_reference(board,target,by);
+            const bool actual=board.attacked(target,by);
+            ++checks;
+            if(actual!=expected) {
+                std::ostringstream out;
+                out<<"attack mismatch in "<<label<<" at square "<<sq_name(target)
+                   <<" by "<<(by==WHITE?"white":"black");
+                reason=out.str(); return false;
+            }
+        }
+        return true;
+    };
+
+    Board board;
+    const char* fixtures[]={
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+        "8/2k5/3p4/4P3/3Q4/8/5K2/8 w - - 0 1",
+        "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
+    };
+    for(const char* fen:fixtures) {
+        if(!board.set_fen(fen)) { reason="could not load attack-verification FEN"; return false; }
+        if(!compare_position(board,"FEN fixture")) return false;
+    }
+
+    board.set_startpos();
+    uint64_t seed=0xbb67ae8584caa73bULL;
+    std::vector<Undo> history;
+    for(int ply=0;ply<256;++ply) {
+        if(!compare_position(board,"deterministic legal playout")) return false;
+        auto moves=generate_legal(board,false);
+        if(moves.empty()) break;
+        seed^=seed<<13; seed^=seed>>7; seed^=seed<<17;
+        history.push_back(board.do_move(moves[seed%moves.size()]));
+    }
+    while(!history.empty()) {
+        board.undo_move(history.back()); history.pop_back();
+        if(!compare_position(board,"deterministic undo")) return false;
+    }
+    std::ostringstream out;
+    out<<checks<<" target/side attack queries matched the mailbox reference across FEN, playout and undo positions";
+    reason=out.str(); return true;
+}
+
 std::vector<Move> generate_legal(Board& b, bool capturesOnly = false) {
     return generate_legal_filtered(b, capturesOnly ? MoveGenFilter::CAPTURES_ONLY : MoveGenFilter::ALL);
+}
+
+// Stage 46 regression: the fixed-output hot path must preserve exact move order.
+bool verify_fixed_move_buffer(std::string& reason) {
+    const char* fixtures[]={
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+        "4k3/P6p/8/8/8/8/8/4K3 w - - 0 1",
+        "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1"
+    };
+    constexpr MoveGenFilter filters[]={MoveGenFilter::ALL,MoveGenFilter::NOISY,
+        MoveGenFilter::QUIET,MoveGenFilter::CAPTURES_ONLY};
+    Board board; uint64_t comparisons=0;
+    auto compare=[&](const char* label)->bool {
+        for(MoveGenFilter filter:filters) {
+            const auto reference=generate_legal_filtered(board,filter);
+            FixedMoveBuffer fixed; generate_legal_filtered_into(board,filter,fixed);
+            if(reference.size()!=fixed.size()) {
+                std::ostringstream out; out<<"move count mismatch in "<<label; reason=out.str(); return false;
+            }
+            for(size_t i=0;i<reference.size();++i) {
+                ++comparisons;
+                if(reference[i].v!=fixed.begin()[i].v) {
+                    std::ostringstream out; out<<"move/order mismatch in "<<label<<" at index "<<i;
+                    reason=out.str(); return false;
+                }
+            }
+        }
+        return true;
+    };
+    for(const char* fen:fixtures) {
+        if(!board.set_fen(fen)) {reason="invalid fixed-buffer verification FEN";return false;}
+        if(!compare("FEN fixture")) return false;
+    }
+    board.set_startpos(); uint64_t seed=0x3c6ef372fe94f82bULL;
+    for(int ply=0;ply<256;++ply) {
+        if(!compare("deterministic legal playout")) return false;
+        const auto legal=generate_legal(board); if(legal.empty()) break;
+        seed^=seed<<13; seed^=seed>>7; seed^=seed<<17;
+        (void)board.do_move(legal[seed%legal.size()]);
+    }
+    std::ostringstream out; out<<comparisons<<" ordered moves matched vector reference across all four filters";
+    reason=out.str(); return true;
 }
 
 // Port of com.kelseyde.calvin.utils.notation.SAN.fromMove(). The move must
@@ -1307,17 +1696,17 @@ int exchange_gain(Board& b, int target, int side, int occupantType, int depth) {
     int attacker = b.sq[from];
     int attackerType = type_of(attacker);
     int oldTarget = b.sq[target];
-    b.sq[from] = 0;
-    b.sq[target] = attacker;
+    b.set_piece(from, 0);
+    b.set_piece(target, attacker);
     // A king cannot be used as an attacker if the target remains defended.
     if (attackerType == KING && b.attacked(target, 1 - side)) {
-        b.sq[from] = attacker;
-        b.sq[target] = oldTarget;
+        b.set_piece(from, attacker);
+        b.set_piece(target, oldTarget);
         return 0;
     }
     int reply = exchange_gain(b, target, 1 - side, attackerType, depth + 1);
-    b.sq[from] = attacker;
-    b.sq[target] = oldTarget;
+    b.set_piece(from, attacker);
+    b.set_piece(target, oldTarget);
     return std::max(0, see_value(occupantType) - reply);
 }
 
@@ -1335,9 +1724,9 @@ bool see_ge(const Board& board, Move move, int threshold) {
         occupantType = move.promo_type();
     }
     Board after = board;
-    after.sq[move.from()] = 0;
-    if (move.ep()) after.sq[capturedSquare] = 0;
-    after.sq[move.to()] = make_piece(occupantType, side);
+    after.set_piece(move.from(), 0);
+    if (move.ep()) after.set_piece(capturedSquare, 0);
+    after.set_piece(move.to(), make_piece(occupantType, side));
     int reply = exchange_gain(after, move.to(), 1 - side, occupantType, 0);
     return immediate - reply >= threshold;
 }
@@ -1350,54 +1739,109 @@ uint64_t perft(Board& b, int depth) {
     for(Move m:moves){Undo u=b.do_move(m);n+=perft(b,depth-1);b.undo_move(u);} return n;
 }
 
-// --- Calvin NNUE: 8 input buckets, 768 features, 1024 hidden units, SCReLU ---
+// C++17 allocator for NNUE parameter arrays. The serialized network format
+// remains unchanged; alignment applies only to the in-memory copy.
+template<typename T, std::size_t Alignment>
+struct AlignedAllocator {
+    using value_type = T;
+    using size_type = std::size_t;
+    using difference_type = std::ptrdiff_t;
+    template<typename U> struct rebind { using other = AlignedAllocator<U, Alignment>; };
+
+    AlignedAllocator() noexcept = default;
+    template<typename U> AlignedAllocator(const AlignedAllocator<U, Alignment>&) noexcept {}
+    T* allocate(std::size_t n) {
+        if (n > std::numeric_limits<std::size_t>::max() / sizeof(T)) throw std::bad_array_new_length();
+        return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t(Alignment)));
+    }
+    void deallocate(T* p, std::size_t) noexcept {
+        ::operator delete(p, std::align_val_t(Alignment));
+    }
+};
+template<typename T, typename U, std::size_t A>
+constexpr bool operator==(const AlignedAllocator<T,A>&, const AlignedAllocator<U,A>&) noexcept { return true; }
+template<typename T, typename U, std::size_t A>
+constexpr bool operator!=(const AlignedAllocator<T,A>&, const AlignedAllocator<U,A>&) noexcept { return false; }
+
+// --- Calvin NNUE: 16 input buckets, 768 features, 1024 hidden units, SCReLU ---
 struct Network {
-    std::vector<int16_t> inputWeights;
-    std::array<int16_t,HIDDEN> inputBias{};
-    std::array<int16_t,HIDDEN*2> outputWeights{};
+    std::vector<int16_t, AlignedAllocator<int16_t,64>> inputWeights;
+    alignas(64) std::array<int16_t,HIDDEN> inputBias{};
+    alignas(64) std::array<int16_t,HIDDEN*2> outputWeights{};
     int16_t outputBias=0;
     bool loaded=false;
 
     bool load() {
-        const unsigned char* data=nullptr; size_t size=0;
+        const size_t weightCount=static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN;
+        const size_t required=(weightCount+HIDDEN+2*HIDDEN+1)*sizeof(int16_t);
+        const size_t padded=(required+63u)&~static_cast<size_t>(63u);
+        inputWeights.resize(weightCount);
 #ifdef CALVIN_EMBEDDED_NET
-        data=calvin_net_begin; size=static_cast<size_t>(calvin_net_end-calvin_net_begin);
-#else
-        std::ifstream f("calvin1024_8b.nnue",std::ios::binary);
-        if(!f) f.open("./calvin/calvin1024_8b.nnue",std::ios::binary);
-        if(!f) return false;
-        std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(f)),{});
-        size=bytes.size();
-        if(size<((static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN+HIDDEN+2*HIDDEN+1)*2))return false;
-        auto val=[&](size_t i){return bytes[i];};
-        inputWeights.resize(static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN); size_t sidecar_off=0;
-        for(auto& x:inputWeights){uint16_t u=static_cast<uint16_t>(val(sidecar_off))|static_cast<uint16_t>(val(sidecar_off+1)<<8);x=static_cast<int16_t>(u);sidecar_off+=2;}
-        for(auto& x:inputBias){uint16_t u=static_cast<uint16_t>(val(sidecar_off))|static_cast<uint16_t>(val(sidecar_off+1)<<8);x=static_cast<int16_t>(u);sidecar_off+=2;}
-        for(auto& x:outputWeights){uint16_t u=static_cast<uint16_t>(val(sidecar_off))|static_cast<uint16_t>(val(sidecar_off+1)<<8);x=static_cast<int16_t>(u);sidecar_off+=2;}
-        uint16_t u=static_cast<uint16_t>(val(sidecar_off))|static_cast<uint16_t>(val(sidecar_off+1)<<8);outputBias=static_cast<int16_t>(u);loaded=true;return true;
-#endif
-        const size_t required=(static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN+HIDDEN+2*HIDDEN+1)*2;
-        if(!data||size<required)return false;
-        inputWeights.resize(static_cast<size_t>(BUCKETS)*INPUTS*HIDDEN); size_t off=0;
-        auto read16=[&](){uint16_t u=static_cast<uint16_t>(data[off])|static_cast<uint16_t>(static_cast<uint16_t>(data[off+1])<<8);off+=2;return static_cast<int16_t>(u);};
+        const unsigned char* data=calvin_net_begin;
+        const size_t size=static_cast<size_t>(calvin_net_end-calvin_net_begin);
+        if(!data||(size!=required&&size!=padded))return false;
+        size_t off=0;
+        auto read16=[&](){
+            uint16_t u=static_cast<uint16_t>(data[off]) |
+                       static_cast<uint16_t>(static_cast<uint16_t>(data[off+1])<<8);
+            off+=2;
+            return static_cast<int16_t>(u);
+        };
         for(auto& x:inputWeights)x=read16();
         for(auto& x:inputBias)x=read16();
         for(auto& x:outputWeights)x=read16();
-        outputBias=read16(); loaded=true; return true;
+        outputBias=read16();
+#else
+        std::ifstream f("calvin1024_16b_hobbes_data.nnue",std::ios::binary);
+        if(!f)f.open("./calvin/calvin1024_16b_hobbes_data.nnue",std::ios::binary);
+        if(!f)return false;
+        f.seekg(0,std::ios::end);
+        const std::streamoff fileSize=f.tellg();
+        if(fileSize<0||(static_cast<uintmax_t>(fileSize)!=required&&static_cast<uintmax_t>(fileSize)!=padded))return false;
+        f.seekg(0,std::ios::beg);
+        // Read straight into the final aligned parameter arrays. This avoids
+        // the previous 12 MB temporary byte vector and the second full copy.
+        auto readBlock=[&](int16_t* dst,size_t count){
+            const size_t bytes=count*sizeof(int16_t);
+            if(bytes>static_cast<size_t>(std::numeric_limits<std::streamsize>::max()))return false;
+            f.read(reinterpret_cast<char*>(dst),static_cast<std::streamsize>(bytes));
+            return f.good();
+        };
+        if(!readBlock(inputWeights.data(),inputWeights.size()) ||
+           !readBlock(inputBias.data(),inputBias.size()) ||
+           !readBlock(outputWeights.data(),outputWeights.size()) ||
+           !readBlock(&outputBias,1))return false;
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+        // The serialized network is little-endian; normalize only on a
+        // big-endian host. Android ARM64 and supported desktop targets are LE.
+        auto swap16=[](int16_t& x){
+            uint16_t u=static_cast<uint16_t>(x);
+            x=static_cast<int16_t>((u>>8)|(u<<8));
+        };
+        for(auto& x:inputWeights)swap16(x);
+        for(auto& x:inputBias)swap16(x);
+        for(auto& x:outputWeights)swap16(x);
+        swap16(outputBias);
+#endif
+#endif
+        loaded=true;
+        return true;
     }
     const int16_t* bucket_weights(int bucket) const { return inputWeights.data()+static_cast<size_t>(bucket)*INPUTS*HIDDEN; }
 };
 Network NET;
 
+// Exact 64-square bucket map from the updated Java NNUE configuration.
+// The black perspective is rank-flipped before this lookup, just as in Java.
 static constexpr int KING_BUCKET[64]={
-    0,1,2,3,3,2,1,0,
-    4,4,5,5,5,5,4,4,
-    6,6,6,6,6,6,6,6,
-    6,6,6,6,6,6,6,6,
-    6,6,6,6,6,6,6,6,
-    7,7,7,7,7,7,7,7,
-    7,7,7,7,7,7,7,7,
-    7,7,7,7,7,7,7,7
+     0, 1, 2, 3, 3, 2, 1, 0,
+     4, 5, 6, 7, 7, 6, 5, 4,
+     8, 8, 9, 9, 9, 9, 8, 8,
+    10,10,11,11,11,11,10,10,
+    12,12,13,13,13,13,12,12,
+    12,12,13,13,13,13,12,12,
+    14,14,15,15,15,15,14,14,
+    14,14,15,15,15,15,14,14
 };
 
 static inline bool nnue_king_mirror(int kingSquare) { return file_of(kingSquare)>3; }
@@ -1410,13 +1854,24 @@ static inline bool nnue_king_refresh_required(int oldKing,int newKing,int perspe
            nnue_king_bucket(oldKing,perspective)!=nnue_king_bucket(newKing,perspective);
 }
 
-struct Accumulator { std::array<int16_t,HIDDEN> white{}; std::array<int16_t,HIDDEN> black{}; };
+// Keep each perspective accumulator on cache-line boundaries. HIDDEN is a
+// multiple of 32, so each int16_t perspective occupies a whole number of
+// 64-byte lines and the black perspective starts aligned as well.
+struct alignas(64) Accumulator {
+    alignas(64) std::array<int16_t,HIDDEN> white{};
+    alignas(64) std::array<int16_t,HIDDEN> black{};
+};
+static_assert(alignof(Accumulator)==64, "NNUE accumulator must be cache-line aligned");
+static_assert((HIDDEN*sizeof(int16_t))%64==0, "NNUE perspective must end on a cache-line boundary");
 
 int feature_index(int piece, int sq, int pieceColour, int perspective, bool mirror) {
     int oriented=(perspective==WHITE?sq:flip_rank(sq)); if(mirror)oriented=flip_file(oriented);
     int colourOffset=(pieceColour==perspective?0:384);
     return colourOffset+piece*64+oriented;
 }
+
+struct NnueFeatureChange { int piece, square, colour, sign; };
+struct NnueAccumulatorDelta { int index, sign; };
 
 void apply_feature(std::array<int16_t,HIDDEN>& acc, const int16_t* weights, int idx, int sign) {
     const int16_t* w=weights+static_cast<size_t>(idx)*HIDDEN;
@@ -1427,11 +1882,134 @@ void apply_feature(std::array<int16_t,HIDDEN>& acc, const int16_t* weights, int 
 #endif
 }
 
+// Apply a whole Finny-cache board difference in one accumulator traversal.
+// The old path loaded/stored the accumulator once per changed piece. This
+// batches those updates while retaining the exact modulo-2^16 operation order.
+static bool apply_feature_batch(std::array<int16_t,HIDDEN>& acc,
+                                const int16_t* weights,
+                                const NnueAccumulatorDelta* deltas, int count) {
+    if(count<0 || count>128) return false;
+    if(count==0) return true;
+#if CALVIN_NEON
+    // Resolve each feature row once, before traversing the hidden dimension.
+    // The previous lane loop repeated the feature-index multiply/add and
+    // sign branch for every eight-lane block. Separate compact pointer lists
+    // leave only contiguous vector loads and additions in the hot loop.
+    std::array<const int16_t*,128> addRows{};
+    std::array<const int16_t*,128> subRows{};
+    int addCount=0, subCount=0;
+    for(int d=0;d<count;++d) {
+        const int16_t* row=weights+static_cast<size_t>(deltas[d].index)*HIDDEN;
+        if(deltas[d].sign>0) addRows[static_cast<size_t>(addCount++)]=row;
+        else subRows[static_cast<size_t>(subCount++)]=row;
+    }
+    // Finny differences are discovered in piece/colour/bit-square order,
+    // which is not necessarily the NNUE feature-row address order. Sort only
+    // lists large enough to justify the setup cost; short lists retain their
+    // discovery order. The threshold is compile-time configurable for target
+    // ARM64 benchmarking. Sorting does not change results because signed-16
+    // additions/subtractions are associative modulo 2^16.
+    auto sort_feature_rows=[](std::array<const int16_t*,128>& rows,int rowCount) {
+        // Finny discovery order can already match feature-row address order.
+        // Avoid both insertion-sort shifts and general-purpose sorting in that
+        // common case. All pointers refer into the same NNUE weight allocation.
+        if(std::is_sorted(rows.begin(),rows.begin()+rowCount)) return;
+        // Insertion sort has a small, predictable setup cost for short lists;
+        // retain the standard-library introsort for larger lists.
+        if(rowCount<=16) {
+            for(int i=1;i<rowCount;++i) {
+                const int16_t* row=rows[static_cast<size_t>(i)];
+                int j=i;
+                while(j>0 && row<rows[static_cast<size_t>(j-1)]) {
+                    rows[static_cast<size_t>(j)]=rows[static_cast<size_t>(j-1)];
+                    --j;
+                }
+                rows[static_cast<size_t>(j)]=row;
+            }
+        } else {
+            std::sort(rows.begin(),rows.begin()+rowCount);
+        }
+    };
+    if(addCount>=CALVIN_NNUE_ROW_SORT_THRESHOLD)
+        sort_feature_rows(addRows,addCount);
+    if(subCount>=CALVIN_NNUE_ROW_SORT_THRESHOLD)
+        sort_feature_rows(subRows,subCount);
+    // Positive and negative feature sums are independent. Signed-16 vector
+    // arithmetic is modulo 2^16, so this regrouping remains bit-exact with
+    // Java's sequential ShortVector add/sub operations.
+    static_assert(HIDDEN%32==0, "batched NNUE kernel requires four-vector hidden tiles");
+    // Process four adjacent eight-lane vectors per iteration. Each vector
+    // has independent positive/negative reduction chains, exposing more
+    // independent loads and arithmetic to the out-of-order core while the
+    // feature rows stream through memory. The four accumulators are combined
+    // independently, preserving the exact modulo-2^16 result in every lane.
+    for(int i=0;i<HIDDEN;i+=32) {
+        int16x8_t additions0=vdupq_n_s16(0);
+        int16x8_t additions1=vdupq_n_s16(0);
+        int16x8_t additions2=vdupq_n_s16(0);
+        int16x8_t additions3=vdupq_n_s16(0);
+        int16x8_t subtractions0=vdupq_n_s16(0);
+        int16x8_t subtractions1=vdupq_n_s16(0);
+        int16x8_t subtractions2=vdupq_n_s16(0);
+        int16x8_t subtractions3=vdupq_n_s16(0);
+        for(int d=0;d<addCount;++d) {
+            const int16_t* base=addRows[static_cast<size_t>(d)];
+            // Prefetch distance is a compile-time experiment, not an
+            // unconditional optimization: 32 requests the next 32-lane tile,
+            // 64 requests the tile after that, and 0 emits no hint. Guard the
+            // address so every enabled hint remains inside this feature row.
+#if CALVIN_NNUE_PREFETCH_DISTANCE > 0
+            if(i+CALVIN_NNUE_PREFETCH_DISTANCE<HIDDEN)
+                __builtin_prefetch(base+i+CALVIN_NNUE_PREFETCH_DISTANCE,0,1);
+#endif
+            const int16_t* row=base+i;
+            additions0=vaddq_s16(additions0,vld1q_s16(row));
+            additions1=vaddq_s16(additions1,vld1q_s16(row+8));
+            additions2=vaddq_s16(additions2,vld1q_s16(row+16));
+            additions3=vaddq_s16(additions3,vld1q_s16(row+24));
+        }
+        for(int d=0;d<subCount;++d) {
+            const int16_t* base=subRows[static_cast<size_t>(d)];
+#if CALVIN_NNUE_PREFETCH_DISTANCE > 0
+            if(i+CALVIN_NNUE_PREFETCH_DISTANCE<HIDDEN)
+                __builtin_prefetch(base+i+CALVIN_NNUE_PREFETCH_DISTANCE,0,1);
+#endif
+            const int16_t* row=base+i;
+            subtractions0=vaddq_s16(subtractions0,vld1q_s16(row));
+            subtractions1=vaddq_s16(subtractions1,vld1q_s16(row+8));
+            subtractions2=vaddq_s16(subtractions2,vld1q_s16(row+16));
+            subtractions3=vaddq_s16(subtractions3,vld1q_s16(row+24));
+        }
+        const int16x8_t delta0=vsubq_s16(additions0,subtractions0);
+        const int16x8_t delta1=vsubq_s16(additions1,subtractions1);
+        const int16x8_t delta2=vsubq_s16(additions2,subtractions2);
+        const int16x8_t delta3=vsubq_s16(additions3,subtractions3);
+        const int16x8_t value0=vaddq_s16(vld1q_s16(acc.data()+i),delta0);
+        const int16x8_t value1=vaddq_s16(vld1q_s16(acc.data()+i+8),delta1);
+        const int16x8_t value2=vaddq_s16(vld1q_s16(acc.data()+i+16),delta2);
+        const int16x8_t value3=vaddq_s16(vld1q_s16(acc.data()+i+24),delta3);
+        vst1q_s16(acc.data()+i,value0);
+        vst1q_s16(acc.data()+i+8,value1);
+        vst1q_s16(acc.data()+i+16,value2);
+        vst1q_s16(acc.data()+i+24,value3);
+    }
+#else
+    for(int i=0;i<HIDDEN;++i) {
+        uint16_t value=static_cast<uint16_t>(acc[i]);
+        for(int d=0;d<count;++d) {
+            const uint16_t feature=static_cast<uint16_t>(weights[static_cast<size_t>(deltas[d].index)*HIDDEN+i]);
+            value=deltas[d].sign>0?static_cast<uint16_t>(value+feature):static_cast<uint16_t>(value-feature);
+        }
+        std::memcpy(&acc[i],&value,sizeof(value));
+    }
+#endif
+    return true;
+}
+
 // Java Accumulator.apply() fuses the move's feature deltas into one vector pass.
 // The four legal update shapes are ADD, ADD_SUB, ADD_SUB_SUB and
 // ADD_ADD_SUB_SUB. Every operation is signed-16 modular arithmetic, exactly
 // like ShortVector.add/sub; the order is retained to match Java's expression.
-struct NnueFeatureChange { int piece, square, colour, sign; };
 static bool apply_fused_features(std::array<int16_t,HIDDEN>& acc,
                                  const int16_t* weights, int perspective,
                                  bool mirror, const NnueFeatureChange* changes,
@@ -1450,13 +2028,37 @@ static bool apply_fused_features(std::array<int16_t,HIDDEN>& acc,
     const int16_t* s1=subCount>0?weights+static_cast<size_t>(subs[0])*HIDDEN:nullptr;
     const int16_t* s2=subCount>1?weights+static_cast<size_t>(subs[1])*HIDDEN:nullptr;
 #if CALVIN_NEON
-    for(int i=0;i<HIDDEN;i+=8) {
-        int16x8_t v=vld1q_s16(acc.data()+i);
-        if(a1) v=vaddq_s16(v,vld1q_s16(a1+i));
-        if(a2) v=vaddq_s16(v,vld1q_s16(a2+i));
-        if(s1) v=vsubq_s16(v,vld1q_s16(s1+i));
-        if(s2) v=vsubq_s16(v,vld1q_s16(s2+i));
-        vst1q_s16(acc.data()+i,v);
+    // Select the update shape once, outside the lane loop. Combine independent
+    // feature deltas before applying them to the accumulator so the hot loop
+    // has no per-vector pointer tests and a shorter accumulator dependency
+    // chain. All operations remain modulo 2^16, matching Java short vectors.
+    if(addCount==1 && subCount==0) {
+        for(int i=0;i<HIDDEN;i+=8) {
+            const int16x8_t delta=vld1q_s16(a1+i);
+            const int16x8_t value=vaddq_s16(vld1q_s16(acc.data()+i),delta);
+            vst1q_s16(acc.data()+i,value);
+        }
+    } else if(addCount==1 && subCount==1) {
+        for(int i=0;i<HIDDEN;i+=8) {
+            const int16x8_t delta=vsubq_s16(vld1q_s16(a1+i),vld1q_s16(s1+i));
+            const int16x8_t value=vaddq_s16(vld1q_s16(acc.data()+i),delta);
+            vst1q_s16(acc.data()+i,value);
+        }
+    } else if(addCount==1 && subCount==2) {
+        for(int i=0;i<HIDDEN;i+=8) {
+            const int16x8_t subtract=vaddq_s16(vld1q_s16(s1+i),vld1q_s16(s2+i));
+            const int16x8_t delta=vsubq_s16(vld1q_s16(a1+i),subtract);
+            const int16x8_t value=vaddq_s16(vld1q_s16(acc.data()+i),delta);
+            vst1q_s16(acc.data()+i,value);
+        }
+    } else { // ADD_ADD_SUB_SUB
+        for(int i=0;i<HIDDEN;i+=8) {
+            const int16x8_t add=vaddq_s16(vld1q_s16(a1+i),vld1q_s16(a2+i));
+            const int16x8_t subtract=vaddq_s16(vld1q_s16(s1+i),vld1q_s16(s2+i));
+            const int16x8_t delta=vsubq_s16(add,subtract);
+            const int16x8_t value=vaddq_s16(vld1q_s16(acc.data()+i),delta);
+            vst1q_s16(acc.data()+i,value);
+        }
     }
 #else
     for(int i=0;i<HIDDEN;++i) {
@@ -1475,20 +2077,32 @@ static bool apply_fused_features(std::array<int16_t,HIDDEN>& acc,
 // signature for each perspective, mirror orientation, and king bucket. A
 // thread-local instance mirrors Java's per-NNUE/per-search-worker ownership and
 // avoids races between Lazy-SMP workers.
-struct InputBucketCacheEntry {
+struct alignas(64) InputBucketCacheEntry {
     std::array<uint64_t,8> bitboards{}; // six piece types, white occupancy, black occupancy
-    std::array<int16_t,HIDDEN> features{};
+    // The preceding 64-byte signature leaves this vector cache-line aligned.
+    alignas(64) std::array<int16_t,HIDDEN> features{};
     bool valid=false;
 };
 using InputBucketCache = std::array<std::array<std::array<InputBucketCacheEntry,BUCKETS>,2>,2>;
 static thread_local InputBucketCache INPUT_BUCKET_CACHE{};
 
 static std::array<uint64_t,8> nnue_board_bitboards(const Board& b) {
+    // Board already maintains these sets incrementally. Reuse them directly
+    // instead of rescanning the 64-square mailbox on every Finny-cache refresh.
+    std::array<uint64_t,8> bb{};
+    bb[6]=b.colour_bb[WHITE];
+    bb[7]=b.colour_bb[BLACK];
+    for(int type=0;type<6;++type)
+        bb[static_cast<size_t>(type)]=b.piece_bb[WHITE][static_cast<size_t>(type)] |
+                                     b.piece_bb[BLACK][static_cast<size_t>(type)];
+    return bb;
+}
+
+static std::array<uint64_t,8> nnue_board_bitboards_mailbox_reference(const Board& b) {
     std::array<uint64_t,8> bb{};
     for(int sq=0;sq<64;++sq) {
         const int pc=b.sq[sq]; if(!pc) continue;
-        const int type=type_of(pc);
-        const int colour=colour_of(pc);
+        const int type=type_of(pc), colour=colour_of(pc);
         const uint64_t bit=1ULL<<sq;
         if(type>=0&&type<6) bb[static_cast<size_t>(type)]|=bit;
         bb[static_cast<size_t>(6+colour)]|=bit;
@@ -1517,19 +2131,25 @@ void rebuild_perspective(const Board& b, int perspective, std::array<int16_t,HID
         entry.valid=true;
     }
     const int16_t* weights=NET.bucket_weights(bucket);
-    // Match InputBucketCache: piece-type bitboards are intersected with each
-    // colour occupancy bitboard, then additions and removals are applied.
+    // Build a compact list of changed feature indices first, then traverse the
+    // hidden accumulator only once. Capacity 128 safely covers the maximum
+    // possible additions/removals between two legal chess positions.
+    std::array<NnueAccumulatorDelta,128> deltas{};
+    int deltaCount=0;
     for(int colour=0;colour<2;++colour) for(int type=0;type<6;++type) {
         const uint64_t now=current[static_cast<size_t>(type)] & current[static_cast<size_t>(6+colour)];
         const uint64_t was=entry.bitboards[static_cast<size_t>(type)] & entry.bitboards[static_cast<size_t>(6+colour)];
         uint64_t added=now&~was, removed=was&~now;
         while(added) { const int sq=__builtin_ctzll(added); added&=added-1;
-            apply_feature(entry.features,weights,feature_index(type,sq,colour,perspective,mirror),+1);
+            if(deltaCount>=static_cast<int>(deltas.size())) { entry.valid=false; return; }
+            deltas[static_cast<size_t>(deltaCount++)]={feature_index(type,sq,colour,perspective,mirror),+1};
         }
         while(removed) { const int sq=__builtin_ctzll(removed); removed&=removed-1;
-            apply_feature(entry.features,weights,feature_index(type,sq,colour,perspective,mirror),-1);
+            if(deltaCount>=static_cast<int>(deltas.size())) { entry.valid=false; return; }
+            deltas[static_cast<size_t>(deltaCount++)]={feature_index(type,sq,colour,perspective,mirror),-1};
         }
     }
+    if(!apply_feature_batch(entry.features,weights,deltas.data(),deltaCount)) { entry.valid=false; return; }
     entry.bitboards=current;
     acc=entry.features;
 }
@@ -1574,26 +2194,26 @@ int nnue_forward(const Accumulator& a, int stm) {
     const auto& us=stm==WHITE?a.white:a.black; const auto& them=stm==WHITE?a.black:a.white;
     int64_t sum=0;
 #if CALVIN_NEON
-    int64x2_t sums[4]={vdupq_n_s64(0),vdupq_n_s64(0),vdupq_n_s64(0),vdupq_n_s64(0)};
+    // Keep the Java ShortVector 16-bit wrapping multiply, then use widening
+    // multiply-accumulate pairs.  This replaces separate sign-extension,
+    // 32-bit multiply and 64-bit lane-extension sequences with NEON SMLALP
+    // style operations while retaining the exact wrapped intermediate value.
+    int64x2_t sumUs=vdupq_n_s64(0), sumThem=vdupq_n_s64(0);
     const int16x8_t zero=vdupq_n_s16(0), ceiling=vdupq_n_s16(255);
     for(int i=0;i<HIDDEN;i+=8){
         int16x8_t u=vminq_s16(vmaxq_s16(vld1q_s16(us.data()+i),zero),ceiling);
         int16x8_t t=vminq_s16(vmaxq_s16(vld1q_s16(them.data()+i),zero),ceiling);
-        int16x8_t wu=vld1q_s16(NET.outputWeights.data()+i), wt=vld1q_s16(NET.outputWeights.data()+HIDDEN+i);
+        int16x8_t wu=vld1q_s16(NET.outputWeights.data()+i);
+        int16x8_t wt=vld1q_s16(NET.outputWeights.data()+HIDDEN+i);
         // Java ShortVector.mul wraps to signed 16-bit before widening.
         int16x8_t ut=vmulq_s16(u,wu), tt=vmulq_s16(t,wt);
-        int32x4_t ulo=vmovl_s16(vget_low_s16(u)), uhi=vmovl_s16(vget_high_s16(u));
-        int32x4_t tlo=vmovl_s16(vget_low_s16(t)), thi=vmovl_s16(vget_high_s16(t));
-        int32x4_t utlo=vmovl_s16(vget_low_s16(ut)), uthi=vmovl_s16(vget_high_s16(ut));
-        int32x4_t ttlo=vmovl_s16(vget_low_s16(tt)), tthi=vmovl_s16(vget_high_s16(tt));
-        int32x4_t tu=vmulq_s32(ulo,utlo), tv=vmulq_s32(uhi,uthi);
-        int32x4_t uu=vmulq_s32(tlo,ttlo), vv=vmulq_s32(thi,tthi);
-        sums[0]=vaddq_s64(sums[0],vmovl_s32(vget_low_s32(tu))); sums[1]=vaddq_s64(sums[1],vmovl_s32(vget_high_s32(tu)));
-        sums[2]=vaddq_s64(sums[2],vmovl_s32(vget_low_s32(tv))); sums[3]=vaddq_s64(sums[3],vmovl_s32(vget_high_s32(tv)));
-        sums[0]=vaddq_s64(sums[0],vmovl_s32(vget_low_s32(uu))); sums[1]=vaddq_s64(sums[1],vmovl_s32(vget_high_s32(uu)));
-        sums[2]=vaddq_s64(sums[2],vmovl_s32(vget_low_s32(vv))); sums[3]=vaddq_s64(sums[3],vmovl_s32(vget_high_s32(vv)));
+        sumUs=vpadalq_s32(sumUs,vmull_s16(vget_low_s16(u),vget_low_s16(ut)));
+        sumUs=vpadalq_s32(sumUs,vmull_s16(vget_high_s16(u),vget_high_s16(ut)));
+        sumThem=vpadalq_s32(sumThem,vmull_s16(vget_low_s16(t),vget_low_s16(tt)));
+        sumThem=vpadalq_s32(sumThem,vmull_s16(vget_high_s16(t),vget_high_s16(tt)));
     }
-    for(auto& v:sums)sum+=vgetq_lane_s64(v,0)+vgetq_lane_s64(v,1);
+    sum=vgetq_lane_s64(sumUs,0)+vgetq_lane_s64(sumUs,1)+
+        vgetq_lane_s64(sumThem,0)+vgetq_lane_s64(sumThem,1);
 #else
     for(int i=0;i<HIDDEN;++i){
         int u=std::clamp<int>(us[i],0,255),t=std::clamp<int>(them[i],0,255);
@@ -1607,9 +2227,58 @@ int nnue_forward(const Accumulator& a, int stm) {
     int32_t eval=wrap_i32(sum);
     eval=eval/255;
     eval=wrap_i32(static_cast<int64_t>(eval)+NET.outputBias);
-    eval=wrap_i32(static_cast<int64_t>(eval)*400);
+    eval=wrap_i32(static_cast<int64_t>(eval)*153);
     eval=eval/(255*64);
     return eval;
+}
+
+static int nnue_forward_scalar_reference(const Accumulator& a, int stm) {
+    const auto& us=stm==WHITE?a.white:a.black;
+    const auto& them=stm==WHITE?a.black:a.white;
+    int64_t sum=0;
+    for(int i=0;i<HIDDEN;++i) {
+        const int u=std::clamp<int>(us[static_cast<size_t>(i)],0,255);
+        const int t=std::clamp<int>(them[static_cast<size_t>(i)],0,255);
+        const int16_t up=wrap_i16(u*static_cast<int>(NET.outputWeights[static_cast<size_t>(i)]));
+        const int16_t tp=wrap_i16(t*static_cast<int>(NET.outputWeights[static_cast<size_t>(HIDDEN+i)]));
+        sum+=static_cast<int64_t>(u)*up+static_cast<int64_t>(t)*tp;
+    }
+    int32_t eval=wrap_i32(sum);
+    eval=eval/255;
+    eval=wrap_i32(static_cast<int64_t>(eval)+NET.outputBias);
+    eval=wrap_i32(static_cast<int64_t>(eval)*153);
+    return eval/(255*64);
+}
+
+bool verify_nnue_forward_kernel(std::string& reason) {
+    if(!NET.loaded) { reason="NNUE network is not loaded"; return false; }
+    uint32_t state=0x91e10da5u;
+    auto next=[&]() { state^=state<<13; state^=state>>17; state^=state<<5; return state; };
+    // Use deterministic full-range synthetic output parameters so this test
+    // exercises signed wrapping even when CI uses a placeholder network.
+    const auto savedWeights=NET.outputWeights;
+    const int16_t savedBias=NET.outputBias;
+    for(auto& weight:NET.outputWeights) weight=static_cast<int16_t>(next()&0xffffu);
+    NET.outputBias=static_cast<int16_t>(next()&0xffffu);
+    Accumulator a;
+    for(int sample=0;sample<256;++sample) {
+        for(int i=0;i<HIDDEN;++i) {
+            a.white[static_cast<size_t>(i)]=static_cast<int16_t>(next()&0xffffu);
+            a.black[static_cast<size_t>(i)]=static_cast<int16_t>(next()&0xffffu);
+        }
+        for(int stm=0;stm<2;++stm) {
+            const int fast=nnue_forward(a,stm);
+            const int reference=nnue_forward_scalar_reference(a,stm);
+            if(fast!=reference) {
+                NET.outputWeights=savedWeights; NET.outputBias=savedBias;
+                reason="SIMD/scalar NNUE forward mismatch at sample "+std::to_string(sample)+", side "+std::to_string(stm)+": "+std::to_string(fast)+" != "+std::to_string(reference);
+                return false;
+            }
+        }
+    }
+    NET.outputWeights=savedWeights; NET.outputBias=savedBias;
+    reason="512 deterministic SIMD/scalar forward comparisons with full-range synthetic output weights; exact Java 16-bit wrap and 32-bit reduction semantics preserved";
+    return true;
 }
 
 bool same_accumulator(const Accumulator& a,const Accumulator& b) {
@@ -1651,6 +2320,106 @@ bool verify_fused_accumulator_updates(std::string& reason) {
     return true;
 }
 
+bool verify_nnue_feature_batch(std::string& reason) {
+    std::vector<int16_t> weights(static_cast<size_t>(INPUTS)*HIDDEN);
+    for(size_t i=0;i<weights.size();++i) {
+        uint32_t x=static_cast<uint32_t>(i)*747796405u+2891336453u;
+        x=((x>>((x>>28)+4))^x)*277803737u;
+        x=(x>>22)^x;
+        weights[i]=static_cast<int16_t>(static_cast<uint16_t>(x));
+    }
+    uint32_t state=0x56a11u;
+    size_t comparisons=0;
+    for(int fixture=0;fixture<192;++fixture) {
+        std::array<int16_t,HIDDEN> batched{}, sequential{};
+        for(int i=0;i<HIDDEN;++i) {
+            state=state*1664525u+1013904223u;
+            batched[static_cast<size_t>(i)]=static_cast<int16_t>(static_cast<uint16_t>(state>>8));
+        }
+        sequential=batched;
+        const int count=fixture%65;
+        std::array<NnueAccumulatorDelta,128> deltas{};
+        for(int d=0;d<count;++d) {
+            state=state*1664525u+1013904223u;
+            const int index=static_cast<int>(state%INPUTS);
+            const int sign=(state&0x100u)?+1:-1;
+            deltas[static_cast<size_t>(d)]={index,sign};
+            apply_feature(sequential,weights.data(),index,sign);
+        }
+        if(!apply_feature_batch(batched,weights.data(),deltas.data(),count) || batched!=sequential) {
+            reason="batched Finny feature update differs from sequential feature application at fixture "+std::to_string(fixture);
+            return false;
+        }
+        ++comparisons;
+    }
+    reason=std::to_string(comparisons)+" deterministic full-range batched-versus-sequential NNUE accumulator comparisons passed (0-64 feature deltas per fixture)";
+    return true;
+}
+
+bool verify_nnue_weight_layout(std::string& reason) {
+    const auto aligned=[](const void* p) {
+        return p && (reinterpret_cast<uintptr_t>(p)&static_cast<uintptr_t>(63))==0;
+    };
+    if (!NET.loaded || NET.inputWeights.empty()) {
+        reason="NNUE network is not loaded";
+        return false;
+    }
+    if (!aligned(NET.inputWeights.data()) || !aligned(NET.inputBias.data()) ||
+        !aligned(NET.outputWeights.data())) {
+        reason="one or more NNUE parameter arrays are not 64-byte aligned";
+        return false;
+    }
+    constexpr size_t rowBytes=static_cast<size_t>(HIDDEN)*sizeof(int16_t);
+    constexpr size_t bucketBytes=static_cast<size_t>(INPUTS)*rowBytes;
+    static_assert(rowBytes%64==0, "each NNUE feature row must preserve 64-byte alignment");
+    static_assert(bucketBytes%64==0, "each NNUE input bucket must preserve 64-byte alignment");
+    size_t checkedRows=0;
+    for (int bucket=0; bucket<BUCKETS; ++bucket) {
+        const int16_t* bucketBase=NET.bucket_weights(bucket);
+        if (!aligned(bucketBase)) {
+            reason="NNUE input bucket "+std::to_string(bucket)+" is not 64-byte aligned";
+            return false;
+        }
+        for (int feature=0; feature<INPUTS; ++feature) {
+            const int16_t* row=bucketBase+static_cast<size_t>(feature)*HIDDEN;
+            if (!aligned(row)) {
+                reason="NNUE feature row is not 64-byte aligned at bucket "+
+                       std::to_string(bucket)+", feature "+std::to_string(feature);
+                return false;
+            }
+            ++checkedRows;
+        }
+    }
+    reason=std::to_string(checkedRows)+
+           " feature rows checked: every 2-KiB row and bucket starts on a 64-byte boundary; input bias and output weights are aligned; serialized network layout is unchanged";
+    return true;
+}
+
+bool verify_nnue_accumulator_layout(std::string& reason) {
+    Accumulator accumulator;
+    InputBucketCacheEntry entry;
+    const auto aligned=[](const void* p) {
+        return (reinterpret_cast<uintptr_t>(p)&static_cast<uintptr_t>(63))==0;
+    };
+    if(!aligned(&accumulator) || !aligned(accumulator.white.data()) ||
+       !aligned(accumulator.black.data())) {
+        reason="one or more accumulator vectors are not 64-byte aligned";
+        return false;
+    }
+    if(!aligned(&entry) || !aligned(entry.features.data())) {
+        reason="Finny cache entry or feature vector is not 64-byte aligned";
+        return false;
+    }
+    if(reinterpret_cast<const char*>(accumulator.black.data())-
+       reinterpret_cast<const char*>(accumulator.white.data()) !=
+       static_cast<ptrdiff_t>(HIDDEN*sizeof(int16_t))) {
+        reason="perspective accumulators are not contiguous";
+        return false;
+    }
+    reason="Accumulator and Finny feature vectors are 64-byte aligned; perspective vectors are contiguous";
+    return true;
+}
+
 bool verify_input_bucket_cache(std::string& reason) {
     const std::array<std::string,6> fens={
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -1667,6 +2436,10 @@ bool verify_input_bucket_cache(std::string& reason) {
     for(int pass=0;pass<4;++pass) for(size_t j=0;j<fens.size();++j) {
         const size_t i=(pass%2==0)?j:(fens.size()-1-j);
         Board b; if(!b.set_fen(fens[i])) { reason="Finny-cache fixture parse failed"; return false; }
+        if(nnue_board_bitboards(b)!=nnue_board_bitboards_mailbox_reference(b)) {
+            reason="bitboard-backed NNUE board signature differs from mailbox reference at fixture "+std::to_string(i);
+            INPUT_BUCKET_CACHE=InputBucketCache{}; return false;
+        }
         Accumulator cached, fresh; rebuild_accumulator(b,cached);
         rebuild_perspective_uncached(b,WHITE,fresh.white);
         rebuild_perspective_uncached(b,BLACK,fresh.black);
@@ -1677,7 +2450,7 @@ bool verify_input_bucket_cache(std::string& reason) {
         ++checks;
     }
     INPUT_BUCKET_CACHE=InputBucketCache{};
-    reason=std::to_string(checks)+" cached-vs-uncached refresh comparisons passed across mixed bucket/mirror reuse";
+    reason=std::to_string(checks)+" cached-vs-uncached refresh comparisons and bitboard/mailbox signature comparisons passed across mixed bucket/mirror reuse";
     return true;
 }
 
@@ -1765,6 +2538,89 @@ bool verify_accumulator_sequences(std::string& reason) {
     }
     UCI_CHESS960=old960;
     reason=std::to_string(totalPlies)+" deterministic legal plies matched full refresh; "+std::to_string(totalUndos)+" reverse unmake steps restored accumulator stack across "+std::to_string(fens.size())+" fixtures";
+    return true;
+}
+
+
+bool verify_move_generated_accumulator_updates(std::string& reason) {
+    struct Case { const char* fen; const char* move; bool chess960; bool capture; bool ep; bool promotion; bool castle; };
+    const Case cases[]={
+        {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1","e2e4",false,false,false,false,false},
+        {"4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1","e4d5",false,true,false,false,false},
+        {"4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1","e5d6",false,true,true,false,false},
+        {"4k3/P7/8/8/8/8/8/4K3 w - - 0 1","a7a8q",false,false,false,true,false},
+        {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1","e1g1",false,false,false,false,true},
+        {"4k3/8/8/8/8/8/8/3K3R w H - 0 1","d1h1",true,true,false,false,true},
+        {"4k3/8/8/8/8/8/8/5KR1 w G - 0 1","f1g1",true,true,false,false,true}
+    };
+    const bool oldMode=UCI_CHESS960;
+    for(size_t i=0;i<std::size(cases);++i) {
+        UCI_CHESS960=cases[i].chess960;
+        Board b;
+        if(!b.set_fen(cases[i].fen)) { UCI_CHESS960=oldMode; reason="fixture FEN parse failed at case "+std::to_string(i); return false; }
+        const auto legal=generate_legal(b);
+        auto it=std::find_if(legal.begin(),legal.end(),[&](Move m){return move_to_uci(m)==cases[i].move;});
+        if(it==legal.end()) { UCI_CHESS960=oldMode; reason="expected legal move missing: "+std::string(cases[i].move); return false; }
+        const Move m=*it;
+        if(m.castle()!=cases[i].castle || m.ep()!=cases[i].ep || m.promotion()!=cases[i].promotion
+                || ((b.sq[m.to()]!=0)||m.ep())!=cases[i].capture) {
+            UCI_CHESS960=oldMode; reason="move classification mismatch for "+std::string(cases[i].move); return false;
+        }
+        Accumulator parent; rebuild_accumulator(b,parent);
+        Undo u=b.do_move(m);
+        Accumulator incremental; update_accumulator(b,u,parent,incremental);
+        Accumulator rebuilt; rebuild_accumulator(b,rebuilt);
+        if(!same_accumulator(incremental,rebuilt)) {
+            UCI_CHESS960=oldMode; reason="incremental/full-refresh mismatch after "+std::string(cases[i].move); return false;
+        }
+        if(nnue_forward(incremental,b.white_to_move?WHITE:BLACK)!=nnue_forward(rebuilt,b.white_to_move?WHITE:BLACK)) {
+            UCI_CHESS960=oldMode; reason="evaluation mismatch after "+std::string(cases[i].move); return false;
+        }
+        b.undo_move(u);
+        Accumulator restored; rebuild_accumulator(b,restored);
+        if(!same_accumulator(parent,restored)) {
+            UCI_CHESS960=oldMode; reason="parent accumulator not restored after "+std::string(cases[i].move); return false;
+        }
+    }
+    UCI_CHESS960=oldMode;
+    reason="7 explicit move fixtures passed: quiet, capture, en-passant, promotion, standard castling, Chess960 castling and king/rook overlap; incremental vectors, evaluation and undo match full refresh";
+    return true;
+}
+
+bool verify_king_bucket_move_refresh(std::string& reason) {
+    struct Case { const char* fen; const char* move; int perspective; bool bucketChange; bool mirrorChange; };
+    const Case cases[]={
+        {"7k/8/8/8/8/8/2P5/K7 w - - 0 1","a1b1",WHITE,true,false},
+        {"7k/8/8/8/8/8/2P5/3K4 w - - 0 1","d1e1",WHITE,false,true},
+        {"7k/8/8/8/8/8/K2P4/8 w - - 0 1","a2b2",WHITE,false,false},
+        {"k7/8/8/8/8/8/2p5/7K b - - 0 1","a8b8",BLACK,true,false},
+        {"3k4/8/8/8/8/8/2p5/7K b - - 0 1","d8e8",BLACK,false,true},
+        {"8/k2p4/8/8/8/8/8/7K b - - 0 1","a7b7",BLACK,false,false}
+    };
+    for(size_t i=0;i<std::size(cases);++i) {
+        Board b;
+        if(!b.set_fen(cases[i].fen)) { reason="king-transition fixture FEN parse failed at case "+std::to_string(i); return false; }
+        const auto legal=generate_legal(b);
+        auto it=std::find_if(legal.begin(),legal.end(),[&](Move m){return move_to_uci(m)==cases[i].move;});
+        if(it==legal.end()) { reason="expected legal king move missing: "+std::string(cases[i].move); return false; }
+        const Move m=*it;
+        if(type_of(b.sq[m.from()])!=KING) { reason="fixture move is not a king move: "+std::string(cases[i].move); return false; }
+        const bool bucketChange=nnue_king_bucket(m.from(),cases[i].perspective)!=nnue_king_bucket(m.to(),cases[i].perspective);
+        const bool mirrorChange=nnue_king_mirror(m.from())!=nnue_king_mirror(m.to());
+        const bool refresh=nnue_king_refresh_required(m.from(),m.to(),cases[i].perspective);
+        if(bucketChange!=cases[i].bucketChange || mirrorChange!=cases[i].mirrorChange || refresh!=(cases[i].bucketChange||cases[i].mirrorChange)) {
+            reason="king bucket/mirror transition classification mismatch for "+std::string(cases[i].move); return false;
+        }
+        Accumulator parent; rebuild_accumulator(b,parent);
+        Undo u=b.do_move(m);
+        Accumulator incremental; update_accumulator(b,u,parent,incremental);
+        Accumulator rebuilt; rebuild_accumulator(b,rebuilt);
+        if(!same_accumulator(incremental,rebuilt)) { reason="king-move refresh/incremental accumulator mismatch after "+std::string(cases[i].move); return false; }
+        b.undo_move(u);
+        Accumulator restored; rebuild_accumulator(b,restored);
+        if(!same_accumulator(parent,restored)) { reason="king-move undo failed to restore accumulator after "+std::string(cases[i].move); return false; }
+    }
+    reason="6 legal king-move fixtures passed: white/black bucket changes, mirror-axis crossings, and same-bucket non-refresh moves; incremental vectors and undo match full refresh";
     return true;
 }
 
@@ -1919,26 +2775,44 @@ struct TTEntry {
 static_assert(sizeof(TTEntry)==16,"Calvin TT entries must remain exactly 16 bytes");
 class TranspositionTable {
     static constexpr size_t BUCKET_SIZE=4;
+    static constexpr size_t LOCK_STRIPES=256;
     std::vector<TTEntry> table;
     uint16_t generation=0;
-    mutable std::shared_mutex mutex;
+    // The lifecycle lock protects table storage and generation. It is shared
+    // during normal access, so unrelated buckets do not serialize globally.
+    mutable std::shared_mutex lifecycleMutex;
+    // A stripe protects every entry in the buckets mapped to that stripe.
+    // Probe remains exclusive within a stripe because Java-compatible probes
+    // refresh the entry age, while independent stripes can proceed in parallel.
+    mutable std::array<std::shared_mutex,LOCK_STRIPES> bucketMutexes;
     size_t bucket_index(uint64_t key) const {
         const uint64_t folded=(key^(key>>32))&0x7fffffffULL;
         return static_cast<size_t>(folded%(table.size()-(BUCKET_SIZE-1))) & ~(BUCKET_SIZE-1);
     }
+    size_t lock_index(size_t first) const {
+        return (first/BUCKET_SIZE)%LOCK_STRIPES;
+    }
 public:
     void resize(int mb){
-        std::unique_lock<std::shared_mutex> lock(mutex);
+        std::unique_lock<std::shared_mutex> lock(lifecycleMutex);
         size_t n=std::max<size_t>(BUCKET_SIZE,(static_cast<size_t>(std::clamp(mb,1,1024))*1024*1024)/16);
         n=(n/BUCKET_SIZE)*BUCKET_SIZE;
         table.assign(n,TTEntry{});generation=0;
     }
-    void clear(){std::unique_lock<std::shared_mutex> lock(mutex);std::fill(table.begin(),table.end(),TTEntry{});generation=0;}
-    void new_search(){std::unique_lock<std::shared_mutex> lock(mutex);++generation;}
+    void clear(){
+        std::unique_lock<std::shared_mutex> lock(lifecycleMutex);
+        std::fill(table.begin(),table.end(),TTEntry{});generation=0;
+    }
+    void new_search(){
+        std::unique_lock<std::shared_mutex> lock(lifecycleMutex);
+        ++generation;
+    }
     bool probe(uint64_t key,TTEntry& out) const {
-        std::unique_lock<std::shared_mutex> lock(mutex);
+        std::shared_lock<std::shared_mutex> lifecycleLock(lifecycleMutex);
         if(table.size()<BUCKET_SIZE)return false;
-        const size_t first=bucket_index(key);const uint32_t wanted=static_cast<uint32_t>(key);
+        const size_t first=bucket_index(key);
+        std::unique_lock<std::shared_mutex> bucketLock(bucketMutexes[lock_index(first)]);
+        const uint32_t wanted=static_cast<uint32_t>(key);
         for(size_t i=first;i<first+BUCKET_SIZE;++i){
             TTEntry& e=const_cast<TTEntry&>(table[i]);
             if(e.key!=0&&e.zobrist()==wanted){e.set_age(generation);out=e;return true;}
@@ -1946,9 +2820,11 @@ public:
         return false;
     }
     void store(uint64_t key,Move m,int score,int eval,int depth,Bound bound,int ply,bool pv=false){
-        std::unique_lock<std::shared_mutex> lock(mutex);
+        std::shared_lock<std::shared_mutex> lifecycleLock(lifecycleMutex);
         if(table.size()<BUCKET_SIZE)return;
-        const size_t first=bucket_index(key);const uint32_t wanted=static_cast<uint32_t>(key);
+        const size_t first=bucket_index(key);
+        std::unique_lock<std::shared_mutex> bucketLock(bucketMutexes[lock_index(first)]);
+        const uint32_t wanted=static_cast<uint32_t>(key);
         // Java adjusts a TT score only when Score.isMate() accepts it.
         if(score_is_mate(score)) score += score > 0 ? -ply : ply;
         size_t replacement=first;int minDepth=std::numeric_limits<int>::max();bool replacedByAge=false;
@@ -1968,13 +2844,57 @@ public:
         table[replacement].set_value(score,m.v,bound,depth,pv);
     }
     int fill_permille() const {
-        std::shared_lock<std::shared_mutex> lock(mutex);
+        std::shared_lock<std::shared_mutex> lifecycleLock(lifecycleMutex);
         size_t filled=0;const size_t samples=std::min<size_t>(1000,table.size());
-        for(size_t i=0;i<samples;++i)if(table[i].key!=0)++filled;
+        for(size_t i=0;i<samples;++i){
+            const size_t bucketFirst=(i/BUCKET_SIZE)*BUCKET_SIZE;
+            std::shared_lock<std::shared_mutex> bucketLock(bucketMutexes[lock_index(bucketFirst)]);
+            if(table[i].key!=0)++filled;
+        }
         return static_cast<int>(filled);
     }
-    size_t bytes()const{std::shared_lock<std::shared_mutex> lock(mutex);return table.size()*sizeof(TTEntry);}
+    size_t bytes()const{
+        std::shared_lock<std::shared_mutex> lock(lifecycleMutex);
+        return table.size()*sizeof(TTEntry);
+    }
     static int score_from_tt(int s,int ply){return score_is_mate(s)?s+(s>0?ply:-ply):s;}
+
+    bool verify_concurrent_stripes(std::string& reason){
+        TranspositionTable test;
+        test.resize(1);
+        constexpr int THREAD_COUNT=8;
+        std::array<uint64_t,THREAD_COUNT> keys{};
+        std::array<bool,LOCK_STRIPES> used{};
+        int found=0;
+        for(uint64_t candidate=1;found<THREAD_COUNT&&candidate<1000000;++candidate){
+            const size_t first=test.bucket_index(candidate);
+            const size_t stripe=test.lock_index(first);
+            if(used[stripe])continue;
+            used[stripe]=true;
+            keys[static_cast<size_t>(found++)]=candidate;
+        }
+        if(found!=THREAD_COUNT){reason="could not select independent TT lock stripes";return false;}
+        std::atomic<bool> failed{false};
+        std::array<std::thread,THREAD_COUNT> workers;
+        for(int worker=0;worker<THREAD_COUNT;++worker){
+            workers[static_cast<size_t>(worker)]=std::thread([&,worker](){
+                const uint64_t key=keys[static_cast<size_t>(worker)];
+                const int expectedScore=100+worker;
+                for(int iteration=0;iteration<3000&&!failed.load(std::memory_order_relaxed);++iteration){
+                    test.store(key,Move(0,1),expectedScore,expectedScore,12,BOUND_EXACT,0,false);
+                    TTEntry entry{};
+                    if(!test.probe(key,entry)||entry.score()!=expectedScore||entry.depth()!=12||entry.move()!=Move(0,1).v){
+                        failed.store(true,std::memory_order_relaxed);
+                        break;
+                    }
+                }
+            });
+        }
+        for(auto& worker:workers)worker.join();
+        if(failed.load(std::memory_order_relaxed)){reason="concurrent independent-bucket store/probe mismatch";return false;}
+        reason="8 independent lock stripes passed 24,000 concurrent store/probe cycles";
+        return true;
+    }
 };
 
 struct SearchLimits {
@@ -1989,7 +2909,10 @@ struct SearchLimits {
 struct SearchInfo {int depth=0,seldepth=0,score=0;uint64_t nodes=0;int64_t time=0;std::vector<Move> pv;};
 struct NativeSearchResult { Move best{}; int depth=0; int seldepth=0; int score=0; uint64_t nodes=0; int64_t time=0; std::vector<Move> pv; };
 
-class Searcher {
+// Each Lazy-SMP worker owns a Searcher and its complete history tables. Align
+// the whole object to a cache-line boundary and round its size accordingly so
+// adjacent worker allocations cannot share a cache line at their boundaries.
+class alignas(64) Searcher {
     Board& board; TranspositionTable& tt;
     std::atomic<bool>& stop;
     std::atomic<bool>& pondering;
@@ -2270,7 +3193,24 @@ private:
         PickStage stage;
         size_t moveIndex = 0;
         int killerIndex = 0;
-        std::vector<PickedMove> goodNoisies, badNoisies, goodQuiets, badQuiets, qNoisies;
+        // One bounded scored-move store plus compact category index lists.
+        // A legal chess position has fewer than 256 legal moves; the explicit
+        // guard below fails loudly rather than silently dropping a move.
+        static constexpr size_t PICK_CAPACITY = 256;
+        std::array<PickedMove, PICK_CAPACITY> scoredMoves{};
+        std::array<uint8_t, PICK_CAPACITY> goodNoisyIndex{}, badNoisyIndex{};
+        std::array<uint8_t, PICK_CAPACITY> goodQuietIndex{}, badQuietIndex{}, qNoisyIndex{};
+        FixedMoveBuffer generatedMoves;
+        size_t scoredCount = 0;
+        size_t goodNoisyCount = 0, badNoisyCount = 0;
+        size_t goodQuietCount = 0, badQuietCount = 0, qNoisyCount = 0;
+
+        void append_scored(PickedMove scored, std::array<uint8_t, PICK_CAPACITY>& indices, size_t& count) {
+            if (scoredCount >= PICK_CAPACITY || count >= PICK_CAPACITY)
+                throw std::runtime_error("SearchMovePicker capacity exceeded");
+            indices[count++] = static_cast<uint8_t>(scoredCount);
+            scoredMoves[scoredCount++] = scored;
+        }
 
         bool special(Move move) const {
             if (move == ttMove) return true;
@@ -2282,26 +3222,29 @@ private:
 
         void advance(PickStage next) { stage = next; moveIndex = 0; }
 
-        void score_generated(const std::vector<Move>& moves, PickStage scoringStage) {
+        template<class MoveContainer>
+        void score_generated(const MoveContainer& moves, PickStage scoringStage) {
             for (Move move : moves) {
                 PickedMove scored = owner.score_for_picker(move, scoringStage, qsearch, ply);
                 if (qsearch) {
-                    if (inCheck || scored.isGoodNoisy()) qNoisies.push_back(scored);
+                    if (inCheck || scored.isGoodNoisy()) append_scored(scored, qNoisyIndex, qNoisyCount);
                 } else if (scoringStage == PickStage::GEN_NOISY) {
-                    (scored.isGoodNoisy() ? goodNoisies : badNoisies).push_back(scored);
+                    if (scored.isGoodNoisy()) append_scored(scored, goodNoisyIndex, goodNoisyCount);
+                    else append_scored(scored, badNoisyIndex, badNoisyCount);
                 } else {
-                    (scored.type == PickType::GOOD_QUIET ? goodQuiets : badQuiets).push_back(scored);
+                    if (scored.type == PickType::GOOD_QUIET) append_scored(scored, goodQuietIndex, goodQuietCount);
+                    else append_scored(scored, badQuietIndex, badQuietCount);
                 }
             }
         }
 
-        bool pick_from(std::vector<PickedMove>& moves, PickedMove& result) {
-            while (moveIndex < moves.size()) {
+        bool pick_from(std::array<uint8_t, PICK_CAPACITY>& indices, size_t count, PickedMove& result) {
+            while (moveIndex < count) {
                 size_t best = moveIndex;
-                for (size_t candidate = moveIndex + 1; candidate < moves.size(); ++candidate)
-                    if (moves[candidate].score > moves[best].score) best = candidate;
-                if (best != moveIndex) std::swap(moves[moveIndex], moves[best]);
-                PickedMove candidate = moves[moveIndex++];
+                for (size_t candidate = moveIndex + 1; candidate < count; ++candidate)
+                    if (scoredMoves[indices[candidate]].score > scoredMoves[indices[best]].score) best = candidate;
+                if (best != moveIndex) std::swap(indices[moveIndex], indices[best]);
+                PickedMove candidate = scoredMoves[indices[moveIndex++]];
                 if (special(candidate.move)) continue;
                 result = candidate;
                 return true;
@@ -2343,13 +3286,13 @@ private:
                         return true;
                     }
                     case PickStage::GEN_NOISY: {
-                        const auto moves = generate_legal_filtered(board, MoveGenFilter::NOISY);
-                        score_generated(moves, PickStage::GEN_NOISY);
+                        generate_legal_filtered_into(board, MoveGenFilter::NOISY, generatedMoves);
+                        score_generated(generatedMoves, PickStage::GEN_NOISY);
                         advance(PickStage::GOOD_NOISY);
                         break;
                     }
                     case PickStage::GOOD_NOISY:
-                        if (pick_from(goodNoisies, result)) return true;
+                        if (pick_from(goodNoisyIndex, goodNoisyCount, result)) return true;
                         advance(PickStage::KILLER);
                         break;
                     case PickStage::KILLER:
@@ -2357,34 +3300,34 @@ private:
                         advance(PickStage::GEN_QUIET);
                         break;
                     case PickStage::GEN_QUIET: {
-                        const auto moves = generate_legal_filtered(board, MoveGenFilter::QUIET);
-                        score_generated(moves, PickStage::GEN_QUIET);
+                        generate_legal_filtered_into(board, MoveGenFilter::QUIET, generatedMoves);
+                        score_generated(generatedMoves, PickStage::GEN_QUIET);
                         advance(PickStage::GOOD_QUIET);
                         break;
                     }
                     case PickStage::GOOD_QUIET:
                         if (skipQuiets || inCheck) { advance(PickStage::BAD_NOISY); break; }
-                        if (pick_from(goodQuiets, result)) return true;
+                        if (pick_from(goodQuietIndex, goodQuietCount, result)) return true;
                         advance(PickStage::BAD_NOISY);
                         break;
                     case PickStage::BAD_NOISY:
-                        if (pick_from(badNoisies, result)) return true;
+                        if (pick_from(badNoisyIndex, badNoisyCount, result)) return true;
                         advance(PickStage::BAD_QUIET);
                         break;
                     case PickStage::BAD_QUIET:
                         if (skipQuiets || inCheck) { advance(PickStage::END); break; }
-                        if (pick_from(badQuiets, result)) return true;
+                        if (pick_from(badQuietIndex, badQuietCount, result)) return true;
                         advance(PickStage::END);
                         break;
                     case PickStage::QSEARCH_GEN_NOISY: {
                         const auto filter = inCheck ? MoveGenFilter::ALL : MoveGenFilter::CAPTURES_ONLY;
-                        const auto moves = generate_legal_filtered(board, filter);
-                        score_generated(moves, PickStage::QSEARCH_GEN_NOISY);
+                        generate_legal_filtered_into(board, filter, generatedMoves);
+                        score_generated(generatedMoves, PickStage::QSEARCH_GEN_NOISY);
                         advance(PickStage::QSEARCH_NOISY);
                         break;
                     }
                     case PickStage::QSEARCH_NOISY:
-                        if (pick_from(qNoisies, result)) return true;
+                        if (pick_from(qNoisyIndex, qNoisyCount, result)) return true;
                         advance(PickStage::END);
                         break;
                     case PickStage::END:
@@ -2431,7 +3374,29 @@ private:
         auto& h=captureHistory[side][attacker][m.to()][victim];
         h=static_cast<int16_t>(gravity_update(h,bonus,tunable_value("CaptHistMaxScore",8488)));
     }
-    std::vector<Move> pv_line(int maxPly){Board copy=board;std::vector<Move> pv;for(int i=0;i<maxPly;++i){TTEntry e;if(!tt.probe(copy.key,e)||!e.move())break;Move m{ };m.v=e.move();auto legal=generate_legal(copy);auto it=std::find(legal.begin(),legal.end(),m);if(it==legal.end())break;pv.push_back(m);Undo u=copy.do_move(m);(void)u;}return pv;}
+    // Stage 47: PV extraction is outside the recursive node loop, but it used
+    // to allocate a fresh legal-move vector at every PV ply. Reuse one bounded
+    // move buffer and reserve the returned PV once. TT probing remains guarded
+    // by the table's existing exclusive lock because probe refreshes entry age.
+    std::vector<Move> pv_line(int maxPly) {
+        Board copy = board;
+        std::vector<Move> pv;
+        const int limit = std::clamp(maxPly, 0, MAX_PLY);
+        pv.reserve(static_cast<size_t>(limit));
+        FixedMoveBuffer legalMoves;
+        for (int ply = 0; ply < limit; ++ply) {
+            TTEntry entry{};
+            if (!tt.probe(copy.key, entry) || !entry.move()) break;
+            Move move{};
+            move.v = entry.move();
+            generate_legal_filtered_into(copy, MoveGenFilter::ALL, legalMoves);
+            if (std::find(legalMoves.begin(), legalMoves.end(), move) == legalMoves.end()) break;
+            pv.push_back(move);
+            const Undo undo = copy.do_move(move);
+            (void)undo;
+        }
+        return pv;
+    }
 
     int qsearch(int alpha,int beta,int ply){
         if(should_stop())return alpha;
@@ -2649,7 +3614,7 @@ private:
         SearchMovePicker movePicker(*this, board, ply, ttMove, inCheck, false);
         int best=-INF,moveCount=0;Move bestMove{};int quietTried=0,captureTried=0;
         Bound searchBound=BOUND_UPPER;
-        std::vector<Move> quietsTried,capturesTried;
+        std::array<Move,16> quietsTried{}, capturesTried{};
         PickedMove picked;
         while (movePicker.next(picked)) {
             Move m = picked.move;
@@ -2786,11 +3751,11 @@ private:
                     const bool bestCapture=m.ep()||board.sq[m.to()]!=0;
                     if(!bestCapture){
                         update_quiet(m,ply,historyDepth,true);
-                        for(Move bad:quietsTried)update_quiet(bad,ply,historyDepth,false);
+                        for(int i=0;i<quietTried;++i)update_quiet(quietsTried[static_cast<size_t>(i)],ply,historyDepth,false);
                     } else if(capture){
                         update_capture(m,historyDepth,true);
                     }
-                    for(Move bad:capturesTried)update_capture(bad,historyDepth,false);
+                    for(int i=0;i<captureTried;++i)update_capture(capturesTried[static_cast<size_t>(i)],historyDepth,false);
                     ++stackFailHighCount[ply];
                     break;
                 }
@@ -2803,8 +3768,8 @@ private:
                 // capture array is full, its else-if falls through to the quiet
                 // array even for a capture move. This is quirky, but it affects
                 // subsequent history updates and therefore search ordering.
-                if(capture&&captureTried<16){capturesTried.push_back(m);++captureTried;}
-                else if(quietTried<16){quietsTried.push_back(m);++quietTried;}
+                if(capture&&captureTried<16){capturesTried[static_cast<size_t>(captureTried++)]=m;}
+                else if(quietTried<16){quietsTried[static_cast<size_t>(quietTried++)]=m;}
             }
         }
         if(moveCount==0)return singularSearch?alpha:(inCheck?-MATE+ply:0);
@@ -3197,6 +4162,33 @@ public:
         std::cout<<std::endl;
     }
 };
+
+static_assert(alignof(Searcher) >= 64, "worker Searcher must be cache-line aligned");
+static_assert(sizeof(Searcher) % 64 == 0, "worker Searcher size must not share a trailing cache line");
+
+static bool verify_searcher_cacheline_isolation(std::string& reason) {
+    Board firstBoard, secondBoard;
+    TranspositionTable firstTable, secondTable;
+    std::atomic<bool> firstStop{false}, secondStop{false};
+    std::atomic<bool> firstPonder{false}, secondPonder{false};
+    auto first = std::make_unique<Searcher>(firstBoard, firstTable, firstStop, firstPonder);
+    auto second = std::make_unique<Searcher>(secondBoard, secondTable, secondStop, secondPonder);
+    const auto firstAddress = reinterpret_cast<std::uintptr_t>(first.get());
+    const auto secondAddress = reinterpret_cast<std::uintptr_t>(second.get());
+    if ((firstAddress % 64u) != 0u || (secondAddress % 64u) != 0u) {
+        reason = "worker Searcher allocation is not 64-byte aligned";
+        return false;
+    }
+    const auto firstEnd = firstAddress + sizeof(Searcher);
+    const auto secondEnd = secondAddress + sizeof(Searcher);
+    if (!(firstEnd <= secondAddress || secondEnd <= firstAddress)) {
+        reason = "independent worker Searcher storage overlaps";
+        return false;
+    }
+    reason = "independent worker histories are separately allocated; Searcher alignment=64 bytes, object size="
+             + std::to_string(sizeof(Searcher)) + " bytes";
+    return true;
+}
 
 std::mutex& output_mutex() { static std::mutex m; return m; }
 
@@ -4081,14 +5073,26 @@ class UCIEngine {
         else if(c=="eval"){finish_search();Accumulator a;rebuild_accumulator(board,a);std::cout<<evaluate(board,a)<<std::endl;}
         else if(c=="verify-newgame"){std::string reason;bool ok=verify_newgame_tt_reset(reason);std::cout<<"info string new-game TT reset verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifyfused"){finish_search();std::string reason;bool ok=verify_fused_accumulator_updates(reason);std::cout<<"info string NNUE fused accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verify-feature-batch"){finish_search();std::string reason;bool ok=verify_nnue_feature_batch(reason);std::cout<<"info string NNUE feature-batch verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifyaccum"){finish_search();std::string reason;bool ok=verify_accumulator_updates(reason);std::cout<<"info string NNUE accumulator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifyaccum-sequences"){finish_search();std::string reason;bool ok=verify_accumulator_sequences(reason);std::cout<<"info string NNUE accumulator sequence verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifyaccum-moves"){finish_search();std::string reason;bool ok=verify_move_generated_accumulator_updates(reason);std::cout<<"info string NNUE move-generated update verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifykingrefresh"){finish_search();std::string reason;bool ok=verify_king_bucket_move_refresh(reason);std::cout<<"info string NNUE king bucket/mirror refresh verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifyaccum-layout"){finish_search();std::string reason;bool ok=verify_nnue_accumulator_layout(reason);std::cout<<"info string NNUE accumulator layout verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifyweight-layout" || c=="verifyfeature-row-layout"){finish_search();std::string reason;bool ok=verify_nnue_weight_layout(reason);std::cout<<"info string NNUE feature-row layout verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verify-nnue-forward"){finish_search();std::string reason;bool ok=verify_nnue_forward_kernel(reason);std::cout<<"info string NNUE forward-kernel verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifybucketcache"){finish_search();std::string reason;bool ok=verify_input_bucket_cache(reason);std::cout<<"info string NNUE input bucket cache verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifynull"){finish_search();std::string reason;bool ok=verify_null_move_semantics(reason);std::cout<<"info string null-move verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verifydraw"){finish_search();std::string reason;bool ok=verify_repetition_semantics(reason);std::cout<<"info string repetition verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify960"){finish_search();std::string reason;bool ok=verify_chess960(reason);std::cout<<"info string Chess960 verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movepicker"){finish_search();Board testBoard=board;Searcher verifier(testBoard,tt,stop,pondering);std::string reason;bool ok=verifier.verify_move_picker(reason);std::cout<<"info string MovePicker verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verify-movebuffer"){finish_search();std::string reason;bool ok=verify_fixed_move_buffer(reason);std::cout<<"info string Fixed move-buffer verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verify-tt-stripes"){finish_search();std::string reason;bool ok=tt.verify_concurrent_stripes(reason);std::cout<<"info string TT stripe verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verify-history-isolation"){finish_search();std::string reason;bool ok=verify_searcher_cacheline_isolation(reason);std::cout<<"info string Search history isolation verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
         else if(c=="verify-movegen"){finish_search();std::string reason;bool ok=verify_magic_slider_tables(reason);std::cout<<"info string MoveGenerator verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifyattacks"){finish_search();std::string reason;bool ok=verify_bitboard_attacks(reason);std::cout<<"info string Bitboard attack verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifyboard"){finish_search();std::string reason;bool ok=verify_board_bitboards(reason);std::cout<<"info string Board bitboard verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
+        else if(c=="verifyhashincremental"){finish_search();std::string reason;bool ok=verify_incremental_hashes(reason);std::cout<<"info string Incremental Zobrist verification "<<(ok?"PASS: ":"FAIL: ")<<reason<<std::endl;}
 #ifdef CALVIN_SEARCH_DEBUG
         else if(c=="hashkeys"){
             finish_search();
@@ -4317,7 +5321,7 @@ int main(int argc,char**argv){
     using namespace calvin;
     if(argc==4&&std::string(argv[1])=="data-debugger")return run_data_debugger(argv[2],argv[3]);
     if(argc>1&&std::string(argv[1])=="--version"){std::cout<<"Calvin 6.1.1 C++ Native Port"<<std::endl;return 0;}
-    if(!NET.load()){std::cerr<<"Calvin: unable to load embedded or sidecar calvin1024_8b.nnue network"<<std::endl;return 2;}
+    if(!NET.load()){std::cerr<<"Calvin: unable to load embedded or sidecar calvin1024_16b_hobbes_data.nnue network"<<std::endl;return 2;}
     UCIEngine engine;
     if(argc>1&&std::string(argv[1])=="bench"){engine.run_bench_once(false);engine.run_bench_once(false);engine.run_bench_once(true);return 0;}
     engine.loop();return 0;

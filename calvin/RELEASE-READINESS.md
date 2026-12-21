@@ -1,57 +1,51 @@
-# Calvin 6.1.1 — Stage 69 release readiness
+# Calvin 6.1.1 — 16-bucket Hobbes-data NNUE port
 
-**Status: release candidate source package; not yet certified for tournament use.**
+## What this source package changes
 
-## Android build requirements
+This is a real C++ source update, not a Python-only packaging pass. The native implementation in `calvin/calvin.cpp` now matches the uploaded Java NNUE configuration:
 
-The Android build is configured for **ARM64 / ARMv8-A + NEON**, Android **API 24**, Android NDK **r27c (27.2.12479018)**, and generic CPU scheduling (`-mtune=generic`). The GitHub Actions workflow installs the pinned NDK with `nttld/setup-ndk@v1`, verifies its exact revision, builds the engine, and checks the ELF architecture, 16 KiB load-segment alignment, NEON instructions, and absence of `libc++_shared.so`.
+- Network resource: `calvin1024_16b_hobbes_data.nnue`
+- Feature inputs: 768
+- Hidden layer: 1024
+- Input buckets: 16, using the exact 64-entry Java bucket map
+- Horizontal mirroring: enabled
+- Activation: SCReLU
+- Quantisation: QA=255, QB=64
+- Output scale: 153
 
-The workflow expects the original network to already be present in the repository at either `calvin/calvin1024_8b.nnue` or `src/main/resources/calvin1024_8b.nnue`. It may also be supplied with `CALVIN_NET_FILE` when running `build-android.sh` manually.
+The corresponding `src/main/java/com/kelseyde/calvin/evaluation/NNUE.java` is copied from the user's uploaded repository.
 
-## Required original NNUE file
+## Network retrieval and validation
 
-The engine must be built with the original Calvin network, not a substitute:
+The uploaded source ZIP did not include the binary network. The requested GitHub file page identifies the network as 24 MB. The Android GitHub Actions workflow now downloads the exact named file from the specified Arzam18 repository into `src/main/resources/` before building, validates its length, and prints its SHA-256.
 
-- File name: `calvin1024_8b.nnue`
-- Exact size: `12,589,120` bytes
-- Required SHA-256: `85959e702a2147cceaf6829a6933211865e2c271d434f394ac46063b90f7a6b3`
+Expected Java payload length from the model dimensions: **25,171,970 bytes**. The native loader also accepts the 64-byte padded length **25,172,032 bytes**. These are derived from the Java serialization layout; they do not claim a verified hash for the official network.
 
-The file is intentionally **not included** in this source ZIP. The Android build script and CMake configuration reject a missing or mismatched network. Do not bypass this check, and do not ship an executable built with a zero-filled or otherwise synthetic test network.
+The workflow supports an optional repository variable named `CALVIN_EXPECTED_NET_SHA256`. After the first successful download, record the printed SHA-256 as that variable to pin future builds. The binary was not available to this environment, so its actual hash and real-weight Java/native parity are not claimed here.
 
-## Manual build
+For a local build, place the unmodified network at `src/main/resources/calvin1024_16b_hobbes_data.nnue` or `calvin/calvin1024_16b_hobbes_data.nnue` before running `calvin/build-android.sh`.
 
-From the repository root, after the exact network is present:
+## Validation completed with synthetic test weights
 
-```bash
-cd calvin
-export ANDROID_NDK_HOME=/path/to/android-ndk-r27c
-API=24 CALVIN_CPU_TUNE=generic bash build-android.sh
-```
+The following source-level and fixture checks passed:
 
-Expected output: `calvin/out-android/calvin`. The NNUE weights are embedded in the executable, so no separate network sidecar should be needed at runtime.
+- Java/native feature-index parity across all 3,072 feature-index combinations.
+- Java/native SCReLU arithmetic fixtures, including signed wrapping and output scaling.
+- 16-bucket cache / mirror refresh tests and accumulator sequence make/unmake tests.
+- Fused-versus-sequential accumulator tests, including the four Java update forms.
+- Move-generated accumulator tests covering quiet moves, captures, en-passant, promotions, standard castling and Chess960 castling.
+- Host Clang C++17 build and UCI smoke/search checks using synthetic weights.
+- CMake configuration with a synthetic network of the expected payload length.
+- Shell syntax and workflow YAML parsing.
 
-## Required phone validation before a tournament
+`test-java-parallel.sh` did not finish within the available run window and remains incomplete, not passed.
 
-After the workflow succeeds, copy the produced `calvin` binary to the phone and verify it there before adding it to Chess For All:
+## Before tournament use
 
-1. Confirm it is an ELF 64-bit AArch64 executable and that the file is executable.
-2. Run `uci` and `isready`; confirm `uciok` and `readyok`.
-3. Run `position startpos` followed by `go depth 10`; confirm a legal `bestmove` is returned.
-4. Test a FEN position, `ucinewgame`, and a stopped/infinite search; confirm the engine remains responsive and does not crash.
-5. Run several games at the intended tournament settings, then check for hangs, illegal moves, abnormal evaluation output, and thermal/battery impact.
+1. Run the Android GitHub Actions workflow. It downloads and validates the official network before compiling.
+2. Confirm the action prints the expected model size and SHA-256 and the Android ARM64 build succeeds.
+3. Check the artifact is AArch64, uses the intended NEON baseline, has 16 KiB page alignment and no `libc++_shared.so` dependency.
+4. On the phone, run `uci`, `isready`, `position startpos`, and `go depth 10`; confirm a legal `bestmove` and no crash.
+5. Run real-network Java/native evaluation parity and a short paired match against the previous Calvin build before entering a full tournament.
 
-A successful CI build alone does not establish device stability, rating, playing strength, or tournament readiness. Do not treat a successful compile as a substitute for the phone tests above.
-
-## Stage 69 checks performed during source review
-
-The following checks were run on a host Clang build with a temporary all-zero network whose only purpose was to allow the native executable to start. These are correctness checks, not real-network evaluation tests:
-
-- Native host compile and `--version` smoke test passed.
-- Six standard perft totals passed: start position depth 4, Kiwipete depth 3, en-passant/endgame depth 4, and three promotion/middlegame fixtures.
-- UCI identity, `uciok`/`readyok` path, 133 advertised options, 128 SPSA tunables, and `go perft 2` passed.
-- Native diagnostics passed for fused accumulator updates, move-generated accumulator updates, king-bucket/mirror refresh, accumulator and feature-row alignment, NNUE forward scalar/SIMD comparison, new-game TT reset, null move, repetition, Chess960, move picker, 107,648 slider blocker subsets, 66,176 attack queries, board bitboards, incremental Zobrist hashes, fixed move buffers, TT stripes, and worker-history isolation.
-- A UCI search smoke test returned `bestmove` with the temporary network.
-- Java/C++ FEN parser acceptance parity passed for 162 fixtures.
-- The AArch64 API-24 compiler flag probe emitted an AArch64 object with `-march=armv8-a+simd -mtune=generic`.
-
-The Java/C++ FEN-roundtrip test and Java-vector fused-accumulator parity test did not finish within the available execution window. The complete Android NDK link, real-network run, on-phone UCI tests, and tournament games have not been performed here. The all-zero test network and host executable are not included in this package.
+A host build with synthetic weights or a successful Android compile alone is not a tournament release. Real-network parity and physical-device stability remain mandatory.

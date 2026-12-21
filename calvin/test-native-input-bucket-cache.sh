@@ -6,9 +6,9 @@ for tool in python3 g++; do command -v "$tool" >/dev/null || { echo "SKIP: requi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/run"
-python3 - "$TMP/run/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/run/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import random, struct, sys
-count = 8 * 768 * 1024 + 1024 + 2 * 1024 + 1
+count = 16 * 768 * 1024 + 1024 + 2 * 1024 + 1
 rng = random.Random(0xF1A11)
 with open(sys.argv[1], 'wb') as f:
     block = bytearray()

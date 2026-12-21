@@ -11,11 +11,11 @@ javac --add-modules jdk.incubator.vector -d "$TMP/classes" "${JAVA_SOURCES[@]}"
 javac --add-modules jdk.incubator.vector -cp "$TMP/classes" -d "$TMP/classes" "$ROOT/JavaUciCommandParityDriver.java"
 java --add-modules jdk.incubator.vector -cp "$TMP/classes" com.kelseyde.calvin.uci.JavaUciCommandParityDriver > "$TMP/java.out" 2> "$TMP/java.err"
 g++ -std=c++17 -O1 -DNDEBUG -DCALVIN_TESTING -pthread -Wall -Wextra -Wpedantic "$ROOT/calvin.cpp" -o "$TMP/native/calvin"
-python3 - "$TMP/native/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/native/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, sys
 # Temporary zero network only satisfies the engine's startup loader. These
 # command-parser checks do not make NNUE evaluation or strength claims.
-size = (8 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2
+size = (16 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2
 pathlib.Path(sys.argv[1]).write_bytes(bytes(size))
 PY
 # Confirm the Java parser's source-derived expectations.

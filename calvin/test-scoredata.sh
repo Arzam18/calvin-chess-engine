@@ -5,10 +5,10 @@ for tool in g++ python3; do command -v "$tool" >/dev/null 2>&1 || { echo "SKIP: 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/run"
-python3 - "$TMP/run/calvin1024_8b.nnue" "$TMP/scoredata.txt" "$TMP/bad.txt" <<'PY'
+python3 - "$TMP/run/calvin1024_16b_hobbes_data.nnue" "$TMP/scoredata.txt" "$TMP/bad.txt" <<'PY'
 import pathlib, sys
 net, data, bad = map(pathlib.Path, sys.argv[1:])
-size = (8 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2
+size = (16 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2
 blob = bytearray(size)
 blob[-2:] = (5).to_bytes(2, 'little', signed=True)
 net.write_bytes(blob)

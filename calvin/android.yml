@@ -13,6 +13,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download Calvin 16-bucket Hobbes-data NNUE
+        run: |
+          set -euo pipefail
+          mkdir -p src/main/resources
+          curl --fail --location --retry 3 --retry-all-errors \
+            --output src/main/resources/calvin1024_16b_hobbes_data.nnue \
+            https://raw.githubusercontent.com/Arzam18/calvin-chess-engine/main/src/main/resources/calvin1024_16b_hobbes_data.nnue
+          NET=src/main/resources/calvin1024_16b_hobbes_data.nnue
+          SIZE="$(stat -c '%s' "$NET")"
+          PAYLOAD_SIZE=$(( (16 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2 ))
+          PADDED_SIZE=$(( (PAYLOAD_SIZE + 63) / 64 * 64 ))
+          if [[ "$SIZE" != "$PAYLOAD_SIZE" && "$SIZE" != "$PADDED_SIZE" ]]; then
+            echo "Unexpected NNUE size: $SIZE (expected $PAYLOAD_SIZE or $PADDED_SIZE)" >&2
+            exit 2
+          fi
+          sha256sum "$NET"
+
       - name: Install pinned Android NDK r27c
         uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -36,6 +53,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           API: '24'
           CALVIN_CPU_TUNE: generic
+          CALVIN_EXPECTED_NET_SHA256: ${{ vars.CALVIN_EXPECTED_NET_SHA256 }}
         run: bash build-android.sh
 
       - name: Verify AArch64, 16 KiB pages, static C++ runtime and NEON instructions

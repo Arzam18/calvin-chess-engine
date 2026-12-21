@@ -5,9 +5,9 @@ for tool in python3 g++; do command -v "$tool" >/dev/null 2>&1 || { echo "SKIP: 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/run"
-python3 - "$TMP/run/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/run/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, struct, sys
-count = 8 * 768 * 1024 + 1024 + 2 * 1024 + 1
+count = 16 * 768 * 1024 + 1024 + 2 * 1024 + 1
 data = bytearray(count * 2)
 struct.pack_into('<h', data, len(data) - 2, 5)
 pathlib.Path(sys.argv[1]).write_bytes(data)

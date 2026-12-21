@@ -10,9 +10,9 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native-work"
 # The source archive omits the official NNUE. This deterministic all-zero fixture
 # enables search-mechanics comparison only; it is created in the temporary test dir.
-python3 - "$TMP/classes/calvin1024_8b.nnue" "$TMP/native-work/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/classes/calvin1024_16b_hobbes_data.nnue" "$TMP/native-work/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, sys
-size = (8 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2
+size = (16 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2
 for name in sys.argv[1:]:
     pathlib.Path(name).write_bytes(bytes(size))
 PY

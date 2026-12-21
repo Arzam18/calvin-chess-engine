@@ -6,9 +6,9 @@ for tool in javac java g++; do command -v "$tool" >/dev/null 2>&1 || { echo "SKI
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native"
-python3 - "$TMP/native/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/native/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, sys
-size=(8*768*1024+1024+2*1024+1)*2
+size=(16*768*1024+1024+2*1024+1)*2
 pathlib.Path(sys.argv[1]).write_bytes(bytes(size))
 PY
 find "$ROOT/src/main/java" -name '*.java' -print0 | xargs -0 javac --add-modules jdk.incubator.vector -d "$TMP/classes"

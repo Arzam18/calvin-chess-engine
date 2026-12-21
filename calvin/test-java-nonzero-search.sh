@@ -10,9 +10,9 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native"
 
 # Deterministic test-only network. The official Calvin NNUE is not part of the source archive.
-python3 - "$TMP/classes/calvin1024_8b.nnue" "$TMP/native/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/classes/calvin1024_16b_hobbes_data.nnue" "$TMP/native/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, struct, sys
-buckets, features, hidden = 8, 768, 1024
+buckets, features, hidden = 16, 768, 1024
 weights_bytes = buckets * features * hidden * 2
 bias_bytes = hidden * 2
 output_offset = weights_bytes + bias_bytes
@@ -111,5 +111,5 @@ for label, fen in positions.items():
 
 print('PASS: evaluation-dependent single-thread Java/C++ search parity on all seven synthetic-network FENs')
 print('NOTE: this deterministic synthetic NNUE validates search parity for the tested fixtures only; '
-      'it is not the official calvin1024_8b.nnue and does not establish playing-strength equivalence')
+      'it is not the official calvin1024_16b_hobbes_data.nnue and does not establish playing-strength equivalence')
 PY

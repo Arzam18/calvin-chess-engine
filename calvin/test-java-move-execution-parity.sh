@@ -6,10 +6,10 @@ for tool in javac java python3; do command -v "$tool" >/dev/null 2>&1 || { echo 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes"
-python3 - "$TMP/classes/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/classes/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import random, struct, sys
 rng=random.Random(0x41A11CE)
-count=8*768*1024+1024+2*1024+1
+count=16*768*1024+1024+2*1024+1
 with open(sys.argv[1],"wb") as f:
     block=bytearray()
     for _ in range(count):

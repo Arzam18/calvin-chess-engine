@@ -1,3 +1,13 @@
+Stage 70 — 16-bucket Hobbes-data NNUE C++ port — 21 December 2026
+
+- Updated the actual native implementation in `calvin/calvin.cpp` from the previous 8-bucket 768x1024 model to the exact 16-bucket king map from the uploaded Java `NNUE.java`.
+- Updated the native model resource name to `calvin1024_16b_hobbes_data.nnue`, retaining 768 inputs, 1024 hidden units, horizontal mirroring, SCReLU QA=255/QB=64 and Java's new output scale 153.
+- Kept the latest Stage 68 C++ engine baseline and its prior board, search, TT, NEON and NNUE optimizations; verified the uploaded repository's 62 Java production files differ from the Stage 69 Java tree only in `NNUE.java`.
+- Updated test fixtures and Java/native differential tests for the new bucket count, scale and resource name.
+- Added payload/padded-size checks, SHA-256 logging and an optional `CALVIN_EXPECTED_NET_SHA256` pin to the native build. Android Actions now downloads the model from the user-specified Arzam18 repository and checks the size before building.
+- Native host tests using synthetic 16-bucket fixtures passed feature-index, SCReLU, cache/mirror refresh, fused accumulator, legal-move accumulator, UCI and search plumbing checks. CMake configuration, shell syntax and workflow YAML validation passed.
+- The actual 24 MB network could not be retrieved into this environment. Its official SHA-256, real-weight Java/native parity, Android NDK build, phone execution and tournament strength remain unverified. Synthetic weights are not tournament weights.
+
 Stage 69 — Android release-candidate packaging and workflow hardening — 21 December 2026
 
 - Replaced SDK-manager package installation with the pinned nttld/setup-ndk@v1 action using NDK r27c, avoiding the previous setup-android/sdkmanager path.
@@ -642,3 +652,11 @@ Stage 68 — whole-engine optimization and Android CPU-tuning audit
 - Added optional CALVIN_CPU_TUNE (NDK script) and
   CALVIN_ANDROID_CPU_TUNE (CMake) overrides for device-specific tuning after
   target-phone benchmarking. No NPS or strength gain is claimed.
+
+
+Stage 70 — 16-bucket Hobbes-data NNUE port
+- Ported the updated Java 16-bucket king map into the native C++ NNUE path.
+- Updated the native weight loader and Android/CMake packaging to use `calvin1024_16b_hobbes_data.nnue`.
+- Updated SCReLU output scaling from 400 to 153, retaining QA=255 and QB=64 and Java integer-wrap semantics.
+- Updated synthetic Java/native test fixtures to use all 16 buckets.
+- The source archive omitted the 24 MB model; exact model SHA-256 and official-network evaluation parity remain pending.

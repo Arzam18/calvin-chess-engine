@@ -6,9 +6,9 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 for tool in javac java g++ python3; do command -v "$tool" >/dev/null 2>&1 || { echo "SKIP: Java/C++ Perft differential requires $tool"; exit 0; }; done
 mkdir -p "$TMP/classes" "$TMP/native-work"
-python3 - "$TMP/classes/calvin1024_8b.nnue" "$TMP/native-work/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/classes/calvin1024_16b_hobbes_data.nnue" "$TMP/native-work/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, sys
-size = (8 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2
+size = (16 * 768 * 1024 + 1024 + 2 * 1024 + 1) * 2
 for name in sys.argv[1:]:
     pathlib.Path(name).write_bytes(bytes(size))
 PY

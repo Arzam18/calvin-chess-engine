@@ -6,9 +6,9 @@ for tool in javac java g++; do command -v "$tool" >/dev/null 2>&1 || { echo "SKI
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native"
-python3 - "$TMP/native/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/native/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, struct, sys
-buckets, features, hidden = 8, 768, 1024
+buckets, features, hidden = 16, 768, 1024
 size = (buckets * features * hidden + hidden + 2 * hidden + 1) * 2
 out = bytearray(size)
 struct.pack_into('<h', out, size - 2, 5)

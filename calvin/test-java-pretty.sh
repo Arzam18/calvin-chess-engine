@@ -6,9 +6,9 @@ for tool in javac java g++ python3; do command -v "$tool" >/dev/null 2>&1 || { e
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native"
-python3 - "$TMP/native/calvin1024_8b.nnue" "$TMP/classes/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/native/calvin1024_16b_hobbes_data.nnue" "$TMP/classes/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, struct, sys
-size=(8*768*1024+1024+2*1024+1)*2
+size=(16*768*1024+1024+2*1024+1)*2
 b=bytearray(size); struct.pack_into('<h',b,size-2,5)
 for name in sys.argv[1:]: pathlib.Path(name).write_bytes(b)
 PY

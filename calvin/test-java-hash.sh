@@ -9,9 +9,9 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/native"
 # This diagnostic does not require NNUE values; a structurally valid test network is used to satisfy startup.
-python3 - "$TMP/native/calvin1024_8b.nnue" <<'PY'
+python3 - "$TMP/native/calvin1024_16b_hobbes_data.nnue" <<'PY'
 import pathlib, struct, sys
-buckets, features, hidden = 8, 768, 1024
+buckets, features, hidden = 16, 768, 1024
 weights = buckets * features * hidden * 2
 bias = hidden * 2
 out = bytearray(weights + bias + 2 * hidden * 2 + 2)

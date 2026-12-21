@@ -1,3 +1,20 @@
+# Calvin 6.1.1 — Native Port Audit (Stage 70, updated 21 December 2026)
+
+## Stage 70 — 16-bucket Hobbes-data network port
+
+The current native source is `calvin/calvin.cpp` (280,895 bytes in this package), not a Python replacement. The uploaded repository's Java source tree contains 62 production files; comparison against the Stage 69 complete source found only `NNUE.java` changed. Stage 70 takes that updated model configuration and ports it into the existing optimized C++ engine.
+
+- `BUCKETS` is now 16 and the native 64-entry king-bucket map matches the new Java `inputBuckets` array. The pre-existing black-perspective rank flip and horizontal mirroring are retained.
+- The model resource name is `calvin1024_16b_hobbes_data.nnue`; dimensions remain 768 inputs and 1024 hidden units. SCReLU quantisation remains QA=255 / QB=64 and the output scale is now 153.
+- The C++ network loader, CMake checks, Android build script and Java/native fixtures now use the updated layout. The payload must be 25,171,970 bytes or 25,172,032 bytes with 64-byte trailing padding.
+- Android Actions downloads the requested model from `Arzam18/calvin-chess-engine` at build time, validates its size and prints SHA-256. `CALVIN_EXPECTED_NET_SHA256` is an optional repository variable to pin the trusted hash after the first download.
+- Synthetic-fixture tests passed Java/native feature-index and SCReLU parity, 16-bucket cache/accumulator checks, fused update checks, move-generated accumulator checks and a native host UCI/search smoke. CMake configure, all shell `bash -n` checks and workflow YAML parsing also passed.
+- The binary is not in the uploaded ZIP and could not be downloaded by this environment. Official hash, real-weight parity, Android NDK linking, phone runtime and playing-strength equivalence remain unverified. One Java parallel test did not finish within the run window.
+
+The remainder of this file records earlier native-port milestones and their scoped results; historical statements about the old 8-bucket network and Stage 69 release candidate are superseded by this Stage 70 section.
+
+---
+
 # Calvin 6.1.1 — Native Port Audit (Stage 69 release-candidate packaging)
 
 **Audit date:** 21 December 2026  
@@ -1179,3 +1196,10 @@ This is a portability and tuning-policy improvement, not a claimed NPS gain.
 A device-specific tune should only be selected after comparing identical
 Android builds on the target phone. The official NNUE file is still required
 for the embedded Android build; no network was included in the source archive.
+
+
+## Stage 70 — updated 16-bucket NNUE integration
+
+The Java configuration in the newly supplied repository changed from the prior 8-bucket map to 16 buckets and changed the SCReLU output scale from 400 to 153. Native C++ now uses the exact 64-square Java bucket table, the new 16-bucket weight layout, and the updated network resource filename. Existing horizontal mirroring and king-transition full-refresh handling are retained. The updated Java `NNUE.java` is included verbatim from the user's latest archive.
+
+The updated repository's binary resource is shown by GitHub as 24 MB, but it was not included in the uploaded source ZIP and the raw binary endpoint could not be downloaded by the current environment. The native code accepts the serialized 16-bucket payload length (25,171,970 bytes) or its 64-byte padded form (25,172,032 bytes). Its SHA-256 and real-network Java/native parity are not claimed.
