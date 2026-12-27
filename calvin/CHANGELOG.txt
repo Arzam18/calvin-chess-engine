@@ -1,0 +1,806 @@
+Stage 83 — UCI clock and increment allocation regression
+- Extracted the existing side-to-move clock and increment budget calculation into a pure helper without changing its tunable factors or fallback rules.
+- Added deterministic checks for white/black clock selection, increments, expired-clock fallback, negative/missing increment clamping, and the 1 ms minimum budget.
+- Added the clock-allocation self-test to Android CI. This verifies allocation arithmetic, not real-time search stopping or playing strength.
+
+Stage 82 — UCI position/FEN robustness regression
+- Added an end-to-end test that verifies malformed and incomplete FEN commands do not replace the last accepted board position.
+- Verified legal move sequences are applied in order and a subsequent position command resets the prior board state.
+- Added the regression test to Android CI; no production C++ engine behavior or NNUE code changed.
+- The test uses a zero-filled startup fixture and makes no NNUE-strength claim.
+
+Stage 80: add native UCI asynchronous-search lifecycle regression for stop during infinite search, movetime completion, and quit while search is active; run it in Android CI. Uses a temporary zero-filled NNUE sidecar only for startup/protocol coverage; no evaluation-quality claim.
+
+Stage 79: route the non-interactive startup banner to stderr to keep UCI stdout protocol-clean; add native UCI lifecycle regression for handshake, options, position/FEN handling, depth-limited bestmove, and ucinewgame reset; wire it into Android CI.
+Stage 78 — Perft and ordered move-generation CI gates
+- Added the existing Java/native Perft differential to Android CI and strengthened it with independent known node totals for 15 depth-1..3 cases across startpos, Kiwipete, en-passant, promotion/castling, and Chess960 overlap.
+- Added the Java/native ordered legal move-generation differential to Android CI (978 positions × 4 filters; 54,405 emitted moves in the local run).
+- Test-only change: no engine runtime, search, NNUE, or Android compiler settings changed.
+
+Stage 77: Added deterministic native Board make/unmake stress coverage across six standard and Chess960 positions (800 legal plies and 800 reverse undos). Every transition checks mailbox/bitboard consistency, incremental main/pawn/non-pawn Zobrist keys against full recomputation, and move/key history alignment; every undo compares the complete restored Board state against its saved snapshot. Added the regression to Android CI. No production engine behavior or Android build flags changed.
+
+Stage 76 — Official-network incremental undo parity
+- Extended the Stage 75 Java/native official-network move trace to record Java evaluations while unwinding each deterministic legal sequence.
+- Native replay now stores move undo records and accumulator history, then checks every reverse step against Java's evaluation and a fresh native accumulator rebuild.
+- Reused the existing workflow gate after the pinned official-network download; no production engine behavior, NNUE model, or Android build settings changed.
+- Local harness passed with an explicitly identified unpinned test-weight file: 320 forward plies and 320 reverse undos across five sequences. Official-network CI parity and Android/device testing remain pending.
+
+
+Stage 75 — Official-network incremental Java/native move-trace parity
+- Added a deterministic Java trace driver for five legal move sequences, recording the incremental NNUE evaluation after every ply.
+- Added a native verifier that replays those moves through the production move generator and incremental NNUE updater, compares every evaluation to Java, and checks each native accumulator against a full refresh.
+- Added a pinned official-network SHA-256 gate and a GitHub Actions step after the official network download/parity check. Local test-weight mode is clearly marked and cannot be mistaken for official-network evidence.
+Stage 74 — NNUE move-sequence parity and king-refresh fixture correction — 22 December 2026
+
+- Expanded the Java NNUE move-execution parity driver from eight isolated move fixtures to five deterministic legal-move sequences covering start position, Kiwipete, pawn endgame, promotion race and Chess960.
+- Compared the incremental Java accumulator vectors and static evaluation against a fresh full NNUE refresh after every move and every reverse undo: 396 legal plies and 396 undos passed in the local synthetic-network regression.
+- Corrected two native king-refresh test fixtures whose supposedly same-bucket king moves actually crossed between distinct 16-bucket regions. The corrected fixtures now exercise genuine same-bucket, non-mirror transitions for both colours.
+- The native king-refresh test now passes all six king-transition fixtures and all seven explicit move-generated accumulator fixtures with deterministic synthetic weights.
+- Added both Java sequence and native king-refresh regression scripts to GitHub Actions before the Android NDK setup/build.
+- No NNUE model parameters, evaluation arithmetic, search behavior, or Android compiler settings were changed. The official Hobbes-network sequence parity and physical Android execution remain pending.
+
+Stage 71 — Android NDK clang++ driver repair and NNUE hash pin — 21 December 2026
+
+- Preserved the Stage 70 16-bucket Hobbes-data C++ implementation without changing engine algorithms or evaluation code.
+- Pinned the Android workflow to the exact NNUE SHA-256 supplied from the successful network download: 4dabf80d99c36c8f5df1f2a6f6e4f817532f821e899510d50633f697e8638421.
+- Disabled nttld/setup-ndk's additional local cache to avoid reusing a possibly incomplete NDK toolchain installation.
+- Added an NDK compiler preflight that checks the NDK revision, verifies the target API-24 compiler wrapper, restores the standard clang++ -> clang alias only when clang exists, and compiles a tiny C++ smoke-test object before the full build.
+- Added equivalent clang++ alias recovery and clearer diagnostics to calvin/build-android.sh for direct script use.
+- Shell syntax and workflow YAML validation passed in this environment. The GitHub Actions run, actual Android link, phone execution, and tournament stability remain pending; this patch is not a claim that the next remote build has already passed.
+
+Stage 70 — 16-bucket Hobbes-data NNUE C++ port — 21 December 2026
+
+- Updated the actual native implementation in `calvin/calvin.cpp` from the previous 8-bucket 768x1024 model to the exact 16-bucket king map from the uploaded Java `NNUE.java`.
+- Updated the native model resource name to `calvin1024_16b_hobbes_data.nnue`, retaining 768 inputs, 1024 hidden units, horizontal mirroring, SCReLU QA=255/QB=64 and Java's new output scale 153.
+- Kept the latest Stage 68 C++ engine baseline and its prior board, search, TT, NEON and NNUE optimizations; verified the uploaded repository's 62 Java production files differ from the Stage 69 Java tree only in `NNUE.java`.
+- Updated test fixtures and Java/native differential tests for the new bucket count, scale and resource name.
+- Added payload/padded-size checks, SHA-256 logging and an optional `CALVIN_EXPECTED_NET_SHA256` pin to the native build. Android Actions now downloads the model from the user-specified Arzam18 repository and checks the size before building.
+- Native host tests using synthetic 16-bucket fixtures passed feature-index, SCReLU, cache/mirror refresh, fused accumulator, legal-move accumulator, UCI and search plumbing checks. CMake configuration, shell syntax and workflow YAML validation passed.
+- The actual 24 MB network could not be retrieved into this environment. Its official SHA-256, real-weight Java/native parity, Android NDK build, phone execution and tournament strength remain unverified. Synthetic weights are not tournament weights.
+
+Stage 69 — Android release-candidate packaging and workflow hardening — 21 December 2026
+
+- Replaced SDK-manager package installation with the pinned nttld/setup-ndk@v1 action using NDK r27c, avoiding the previous setup-android/sdkmanager path.
+- Added an explicit NDK revision check and retained Android API 24, ARMv8-A+NEON baseline, generic scheduling, 16 KiB page alignment, and static C++ runtime checks.
+- Corrected executable permission bits for shell scripts so the included regression harness can invoke its helper scripts after ZIP extraction.
+- Added RELEASE-READINESS.md with the required original NNUE hash, build commands, phone validation steps, and an honest record of checks still outstanding.
+- No speculative engine algorithm changes were made in this release-packaging pass.
+- The complete source archive still omits the proprietary/source-snapshot NNUE payload; the build scripts reject a missing or mismatched file. This package is a release candidate, not a tournament-certified executable.
+
+Calvin native C++ port — initial conversion
+
+- Preserved original Java project files separately; no Java source was modified.
+- Added a flat calvin/ native-port directory.
+- Added the C++17 engine, UCI driver, standard-chess board/move generation, search, TT, perft, and draw rules.
+- Implemented the Calvin NNUE network loader and inference for the supplied 8-bucket 768x1024 SCReLU model.
+- Added NEON accumulator-update and NNUE output kernels for AArch64.
+- Embedded the original NNUE file in the native Android executable.
+- Added CMake, NDK r27c/API 24 build script, and manual GitHub Actions workflow.
+
+Not claimed as complete: exact full-search parity, multithreading/Lazy SMP, Chess960/DFRC, complete search-history/correction features, or engine-strength parity. Those require further porting and testing.
+
+Audit/build-integrity corrections — 14 December 2026
+
+- Fixed the non-embedded NNUE sidecar loader's duplicate byte-offset declaration so the portable host build compiles.
+- Updated CMake and the Android build script to locate the original NNUE either in the flat calvin/ folder or in src/main/resources/, with an explicit CALVIN_NET_FILE override.
+- Added exact NNUE byte-count and SHA-256 verification before embedding.
+- Updated the port documentation to disclose that this uploaded ZIP has no NNUE file and cannot independently reproduce the earlier NNUE/evaluation verification.
+- Added PORT-AUDIT.md with a source-to-native coverage inventory and a concrete completion checklist.
+- Kept every original Java source file unchanged.
+
+
+Stage 3 — search, concurrency, Chess960 and UCI — 14 December 2026
+
+- Added Chess960/Shredder-FEN rook-origin castling rights and UCI_Chess960 move encoding.
+- Added make/unmake and incremental NNUE accumulator handling for Chess960 castling overlap cases.
+- Added Chess960 and expanded accumulator self-check commands.
+- Expanded native search histories, capture/continuation scoring, correction-history tables, TT-PV/bound handling, pruning, reductions/extensions, iterative deepening and aspiration retry behavior.
+- Kept Searcher/history instances persistent across moves and added ucinewgame history reset.
+- Added Lazy-SMP-style independent workers over a synchronized shared transposition table.
+- Added Ponder option, go ponder, ponderhit, and optional ponder-move output.
+- Corrected in-check extension handling and Java-compatible completed-depth limit semantics.
+- Added Java-vs-native depth comparison harness and a clearly labelled synthetic-only results CSV.
+- Ran six standard perft checks, accumulator mechanics, Chess960 edge cases, ASan/UBSan, four-thread ThreadSanitizer, and UCI Ponder smoke tests.
+- Full parity is still not claimed: Java lazy move-generator stages, the full 129-option EngineConfig tuning surface, Pretty/Bench/scoredata/training and all SAN/PGN utilities remain incomplete or need explicit disposition.
+- Official NNUE is absent from the input archive; synthetic tests do not verify real network outputs, Android performance or playing strength.
+
+
+Stage 3 search-parity refinement — 14 December 2026
+
+- Replaced eager full sorting with incremental selection-sort move selection, matching the Java MovePicker selection policy more closely.
+- Classified quiet checking killer moves through the killer stage rather than always forcing them into the bad-noisy class.
+- Implemented Java-style skip-remaining-quiets behavior after quiet futility, history and late-move pruning triggers.
+- Added separate-FEN repeated warm-up controls to the Java-vs-C++ diagnostic harness.
+- Corrected TT-move classification, quiet-check and quiet-killer stage handling, and skip-remaining-quiets behavior to more closely match Java MovePicker.
+- Corrected the first-iteration soft-time stability accounting: the fallback root move is no longer treated as a previous search result, matching Java ThreadData and avoiding an early soft-time reduction.
+- Added a warmed Java-vs-C++ synthetic depth diagnostic. On the zero-weight host fixture, average 500 ms depth was 18.9 (Java) vs 19.7 (C++); fixed-depth native node count remained 1.38x Java.
+- Re-ran six standard perft tests, accumulator and Chess960 checks, ASan/UBSan, TSAN, and UCI Ponder/ponderhit smoke tests.
+- The staged Java move generator is still not fully translated, the full 129-option tuning surface is not exposed, and official-network/device validation remains blocked.
+
+
+Stage 4 — transposition table, tunables and utilities — 14 December 2026
+
+- Replaced the direct-mapped native TT with Calvin's four-entry bucket layout and exact 16-byte two-long entry encoding.
+- Matched Java TT key folding/index alignment, 32-bit key matching, age updates, static-eval storage, replacement preference, hashfull sampling and mate-score store/retrieve normalization.
+- Added all 129 EngineConfig tunables to the native UCI option list, range-checked setoption handling and sorted SPSA `params` output; connected the values to native search, history, SEE and time-management formulas.
+- Added Java-compatible command behavior for threats, params, hashfull, FEN, board display, root perft divide and the 50-position Bench suite.
+- Added portable `data-debugger <input> <output>` processing with the Java score/result filters and final partial-batch flush.
+- The full Pretty console rendering and SAN/PGN/other utilities remain open.
+- Corrected invalid-FEN position handling so a rejected FEN leaves the previous board intact.
+- Host regression: all six standard perft totals passed; `verifyaccum` and `verify960` passed; 134 UCI options (5 built-ins + 129 tunables) and 129 SPSA rows verified; `go perft 2` returned 400; Java 50-position Bench completed; data-debugger five-row filter retained the expected two rows.
+- AddressSanitizer/UndefinedBehaviorSanitizer passed start-position perft, accumulator verification and Chess960 verification. A fresh Stage 4 ThreadSanitizer run was not completed.
+- The official NNUE is absent. No real-network parity, Java-vs-native search comparison after Stage 4, Android build/runtime, A16 benchmark or playing-strength equivalence is claimed.
+
+
+Stage 5 — training-data scoring utility — 14 December 2026
+
+- Added the Java `scoredata` workflow with 20 worker searchers, 64 MB TT per worker, 10,000-row batches, resume offsets, default EngineConfig tunables, soft/hard node limits, 30-second search cap, and original-score/result/check/capture/mate/final-score filters.
+- Added a hard node-limit field polled on the same 4096-node cadence used for hard time checks.
+- Preserved Java full-batch-only processing; the final incomplete batch is not processed. The Java 15-second future timeout is not yet mirrored.
+- Smoke test: one valid start-position row plus 9,999 prefiltered rows produced one output row and 9,999 exclusions. The 20-worker/64 MB-per-worker setup peaked at approximately 1.37 GB RSS.
+- Stage 5 host build and six-position perft suite passed; `verifyaccum`, `verify960`, UCI option/SPSA checks, `go perft`, Bench and DataDebugger checks passed. ASan/UBSan passed perft, accumulator and Chess960 checks.
+- Official NNUE remains absent; no real-network parity, Stage 5 Java-vs-native comparison, Android build/runtime or device-strength result is claimed.
+
+
+Stage 6 — Calvin 6.1.1 identity and move-ordering parity work
+- Reverted the native engine's externally reported version to Calvin 6.1.1.
+- UCI now reports `id name Calvin 6.1.1`; `--version` reports `Calvin 6.1.1 C++ Native Port`.
+- Kept the Stage 5 native implementation and flat `calvin/` layout; this is a version-identity reversion, not a rollback of the native port.
+- Search parity remains under investigation; ordered move-list checks reported during Stage 6 do not establish complete search equivalence.
+
+
+Stage 7 — Java-style staged move picker and filter-aware generation — 15 December 2026
+
+- Replaced PVS's eager whole-legal-list picker with deferred noisy and quiet generation and explicit good-noisy, killer, good-quiet, bad-noisy and bad-quiet stages.
+- Added a quiescence-specific picker path using ALL while in check and CAPTURES_ONLY otherwise, followed by Java's good-noisy SEE acceptance.
+- Added MoveGenFilter ALL/NOISY/QUIET/CAPTURES_ONLY. NOISY/QUIET use Java-compatible direct checking destinations; discovered quiet checks are not broadened into NOISY by a post-move check test.
+- Preserved dedicated TT/killer handling and duplicate suppression, plus skipQuiets semantics.
+- Added `verify-movepicker` checks for category partition, stage output, killers, skipQuiets, quiescence and discovered-check classification.
+- Host build, six perft counts, accumulator and Chess960 checks, and ASan/UBSan smoke tests passed with a temporary zero-weight network fixture.
+- The native generator still uses candidate loops and make/unmake rather than Java's bitboard-mask/pin/check algorithm. Search differential, remaining utilities, official NNUE parity and Android/device validation remain open; no full-port or strength-equivalence claim is made.
+
+Stage 8 — bitboard-based candidate generation — 15 December 2026
+
+- Replaced the native mailbox-square candidate scan with 64-bit piece-set generation for pawns, knights, kings, bishops, rooks and queens.
+- Added bitboard attack-destination generation for leapers and sliding pieces, using occupancy to stop slider rays.
+- Kept Java-compatible ALL/NOISY/QUIET/CAPTURES_ONLY classification, promotion handling, en-passant, castling and deterministic Java-inspired output ordering.
+- Preserved make/unmake king-safety validation for every candidate. This is intentionally a correctness-first intermediate implementation: it does not yet reproduce Java's magic-bitboard lookup tables, explicit check-evasion masks and pin-ray fast path.
+- Fixed double-pawn-push move flags during the generator rewrite; regression testing caught and corrected the missing en-passant target state.
+- Host regression: six standard perft totals passed; MovePicker filters passed on six fixtures; accumulator mechanics, Chess960, UCI 6.1.1 identity, 134 options, 129 SPSA rows, data-debugger and go-perft checks passed using a temporary zero-weight network fixture.
+- Differential comparison against the Stage 7 executable passed on 38 sampled legal positions. ASan/UBSan passed perft, MovePicker, accumulator and Chess960 smoke checks.
+- The official NNUE is absent. The synthetic fixture cannot establish evaluation parity; official-network parity, Java runtime differential, Android NDK build, A16 DroidFish runtime and search/strength equivalence remain unverified.
+
+
+Stage 9 — Java magic attack tables and mask-driven legal move generation — 15 December 2026
+
+- Imported Calvin Java's 64 rook and 64 bishop magic multipliers and per-square shifts. Recreated its edge-excluding blocker masks and subset-indexed attack tables in C++.
+- Added exhaustive `verify-movegen` checking of all 107,648 rook/bishop blocker subsets against an independent ray-attack implementation.
+- Translated Java's checker masks, double-check king-only path, single-check capture/push evasion masks, pinned-piece detection and pin-ray restrictions.
+- Reworked pawn, knight and sliding move generation to use destination/filter/evasion/pin bitmasks. Ordinary non-king candidates no longer require make/unmake legality tests. En-passant retains make/unmake king-safety validation; king moves and castling use attack/path checks.
+- Preserved Java-style move categories and generation grouping. Added en-passant file/rank/captured-pawn validation to prevent wraparound candidates.
+- Six standard perft counts passed; `verify-movepicker` passed on six fixtures; 800 randomized legal positions across 20 games matched the Stage 8 reference generator's legal move sets; 42 FENs from Java pin/check/pseudo-legal test sources also matched.
+- The full ASan/UBSan mechanics suite passed with leak detection enabled. A temporary zero-weight network sidecar was used only to run mechanics checks and is not part of the source archive. Official NNUE parity, exact Java runtime move-order differential, Android NDK build, A16 DroidFish testing, search parity and playing-strength equivalence remain unverified.
+- Calvin remains under active porting; Stage 9 is not a full-port completion claim.
+
+
+Stage 10 — exact Java ordered move-generation differential — 15 December 2026
+
+- Removed the native post-generation stable sort and approximate ordering keys; generator traversal now follows Java's exact group and bit-iteration order, including kingside-before-queenside castling.
+- Corrected FEN en-passant parsing to mirror Java's file-only state and derive the internal target rank from side-to-move.
+- Added a 978-position Java reference corpus (800 deterministic randomized legal positions, 167 original test/perft FENs, 11 Chess960 fixtures), Java oracle, C++ adapter and `test-java-movegen.sh`.
+- Verified exact ordered output and move flags for all four filters: 3,912 records and 54,405 emitted moves, zero differences.
+- Added ASan/UBSan coverage for the full Java differential corpus.
+- Removed obsolete unused candidate filtering and move-order comparator helpers.
+- Kept `Calvin 6.1.1` UCI/version identity and all Java production/test sources unchanged.
+- Corrected `test-native.sh` to stop asserting unverified hard-coded NNUE output scores when the uploaded source does not contain the official network; it now runs the direct Java move-generation differential when JDK 17 is available.
+- Full search, utility, official NNUE, Android/device and playing-strength parity remain outstanding.
+
+Stage 11 — Java Searcher mechanics differential — 15 December 2026
+
+- Aligned native search stack bounds and mate-score/TT mate normalization with Java's 256-ply and inclusive mate-bound semantics.
+- Matched the null-move verification guard, return conditions, verification search window and nmpPly reset behavior.
+- Corrected PVS/LMR branch semantics, reduced-search cut-node handling, reduction reset and follow-up re-search windows.
+- Fixed root improving semantics to match Java's explicit false value at ply zero; this resolved a node-count mismatch affecting late root moves.
+- Aligned search-stack cleanup, fail-high counter lifecycle, fail-low best-move updates, singular-search static-evaluation reuse, correction-history complexity and beta-cutoff quiet/capture classification.
+- Matched shared search start time, main-thread hard-limit ownership, helper stop propagation and post-join TT age advancement in the native parallel runner; multithread parity remains unverified.
+- Added JavaSearchParityDriver.java and test-java-search.sh; the script creates its zero-weight NNUE fixture in a temporary directory and removes it on exit.
+- Java/C++ search differential: eight positions × six iterations; 48/48 per-depth score/node records, 171/171 root-move node counts and 8/8 final best moves matched.
+- The zero-weight fixture verifies mechanics only; it does not establish real NNUE evaluation, all branch coverage, Lazy SMP parity or playing strength.
+- Re-ran host native/perft/MovePicker/magic-table/accumulator/Chess960 tests and the Stage 10 978-position movegen oracle; ASan/UBSan mechanics smoke tests passed.
+- Official NNUE, complete search branch parity, multi-thread Lazy SMP, scoredata/Pretty/SAN/PGN utility parity, Android NDK/DroidFish/A16 tests and playing-strength validation remain open.
+
+Stage 12 — Lazy SMP aggregation and evaluation-dependent parity diagnostics — 15 December 2026
+
+- Added Java-compatible Score.isDefined/Score.isMate sentinel and inclusive mate-bound semantics, including TT score normalization.
+- Corrected result depth when search terminates immediately after a completed mating iteration.
+- Added Java-compatible parallel result reduction: deepest worker wins, later worker wins equal-depth ties, and node counts are summed across workers.
+- Aligned main-worker normal completion/helper stop behavior, worker joins, TT age advancement and exception-safe worker fallback.
+- Added Java parallel/evaluation test drivers and `test-java-parallel.sh` for 2/4-thread aggregation invariants, forced-mate behavior, synthetic NNUE output/update parity and stop/restart.
+- Stage 12 parallel aggregation checks passed for start position and Kiwipete at Threads=2 and Threads=4. Native four-thread stop/restart and ASan/UBSan smoke tests passed.
+- Static evaluation matched with a deterministic non-zero synthetic network on four positions; incremental accumulator checks matched on 48 Kiwipete child positions.
+- **Known unresolved search mismatch:** single-thread evaluation-dependent Java/C++ search differs on all four non-zero diagnostic positions despite matching tested static and incremental evaluation. This is recorded as a failure, not a pass; root cause remains undetermined.
+- Full native regression suite passed, including six perft references, Java movegen differential (978 positions / four filters), zero-network search mechanics differential (eight positions / six iterations), MovePicker, magic tables, UCI/options, accumulator and Chess960 checks.
+- Original Java production/test code, `pom.xml` and license remain byte-identical to Stage 11. Test-only network fixtures and binaries are excluded from release archives.
+- Official NNUE, evaluation-dependent Searcher parity, complete Lazy SMP equivalence, 129-tunable perturbation parity, remaining scoredata/Pretty/SAN/PGN utilities, Android AArch64/DroidFish/A16 validation and playing-strength comparison remain open. Calvin is not yet a full port.
+
+
+Stage 13 — search-history corrections and SEE differential — 15 December 2026
+
+- Corrected Java fail-low history behavior: update only quiet history for the previous mover, using the mover's side and piece type from the search stack; do not update continuation history or killers on that branch.
+- Corrected LMR re-search continuation-history indexing to use the post-move side-to-move, matching Java's update call while the move is applied.
+- Added an explicit per-ply MovePicker quiet-classification stack so dynamic policy uses Java `ScoredMove.isQuiet()` semantics; TT moves and quiet checks emitted during noisy generation are not incorrectly inferred to be quiet.
+- Added `JavaSeeParityDriver.java`, debug-only UCI `verify-see`, and `test-java-see.sh`. Java/C++ SEE integer scores matched exactly for 25,744 legal moves over 967 standard positions.
+- Regression reruns passed: 978-position ordered movegen differential; 8-position zero-network search differential (48 per-depth records / 171 root-move node counts); synthetic static/incremental evaluation checks; Threads=2/4 Lazy SMP reduction checks; forced-mate and stop/restart checks.
+- Non-zero synthetic search parity remains a known failure on all four diagnostic positions. Start-position depth 4 now matches Java, but later iterations diverge; Kiwipete, en-passant endgame and middlegame also diverge. The tests explicitly report these as known failures.
+- No Java production/test source, `pom.xml`, license or official NNUE file was modified or added. Temporary test networks and compiled binaries are excluded from release archives. Android/device and playing-strength testing remain outstanding.
+
+
+Stage 14 — Java Zobrist/correction-key parity and search diagnosis — 15 December 2026
+
+- Replaced native Zobrist RNG initialization with Java `java.util.Random(18061995)` and the exact source initialization order; fixed side-to-move, castling flag mapping and no-en-passant hashing to match Java `Key.java`.
+- Included kings in native non-pawn correction-history keys, matching Java's `Key.generateNonPawnKeys()`.
+- Corrected qsearch TT storage to retain and store the move that raised alpha, matching Java qsearch behavior.
+- Added `JavaHashParityDriver.java`, a `CALVIN_SEARCH_DEBUG`-only `hashkeys` command and `test-java-hash.sh`; the test compares full/pawn/White non-pawn/Black non-pawn keys on six Java-runtime fixtures with zero differences.
+- Re-ran host regressions: six perft references, UCI identity/options, 129 tunables, data-debugger, accumulator, Chess960, MovePicker, magic tables, 978-position/four-filter ordered Java movegen differential, and eight-position zero-weight search mechanics differential all passed.
+- Re-ran synthetic non-zero evaluation tests: static/full-refresh parity on four positions, incremental/full-refresh parity on 48 Kiwipete children, Java/native Lazy SMP reduction invariants at Threads=2/4, forced-mate parity and native four-thread stop/restart passed.
+- **Known unresolved failure:** evaluation-dependent single-thread search still differs on all four synthetic non-zero diagnostic positions. Exact current score/node sequences and limits are recorded in `VERIFICATION.md`; this is not marked as a parity pass.
+- Fresh ASan/UBSan host run passed start-position perft depth 3, Chess960 verification and accumulator verification without sanitizer diagnostics.
+- Original Java production/test sources, `pom.xml` and `LICENSE` remain byte-identical to Stage 13. Temporary networks, trace overlays and compiled binaries are excluded from source archives. Official NNUE, full search/Lazy SMP, residual utilities, 129 tunable perturbations, Android/AArch64/DroidFish/A16 and playing-strength tests remain outstanding.
+
+
+Stage 15 — null-move halfmove-clock parity — 15 December 2026
+
+- Corrected native `Board::do_null()` to reset the halfmove clock to zero, matching Java `Board.makeNullMove()`. En-passant was already cleared and side-to-move toggled; the original halfmove clock remains saved in `Undo` and is restored exactly.
+- Traced a non-zero synthetic-network qsearch discrepancy at key `ef6267257c716f4f`: Java null-move state raw evaluation was 12 cp while native was 11 cp because native retained halfmove=1. After the correction, both use halfmove=0 and return raw 12 cp with correction -6 / stand-pat 6 cp.
+- Added `verify_null_move_semantics()` and the `verifynull` command to test side flip, en-passant clearing, halfmove reset, fullmove preservation and undo restoration.
+- Added `JavaNullMoveParityDriver.java` and integrated its oracle plus native `verifynull` into `test-java-parallel.sh`; added the null regression to `test-native.sh`.
+- `test-java-parallel.sh` passed null semantics, four non-zero full-refresh evaluations, 48 incremental child comparisons, accumulator verification, Threads=2/4 result-reduction invariants, forced mate, and Threads=4 stop/restart.
+- `test-java-hash.sh`, `test-java-movegen.sh` (978 positions / 54,405 ordered moves), and `test-java-see.sh` (25,744 moves / 967 positions) passed.
+- Native host checks passed all six perft references, UCI 6.1.1 identity/options, 129 SPSA entries, go-perft, DataDebugger, accumulator, null-move, Chess960, MovePicker and 107,648 magic blocker subsets. ASan/UBSan passed perft depth 3, null-move verification and accumulator verification.
+- **Remaining known failure:** single-thread non-zero evaluation search still diverges on all four diagnostic positions. The start-position depth-6 score matches but nodes remain 3,306 Java vs 3,326 C++; the other three FENs retain score/node differences. The first 1,406 qsearch trace records now match, but the subsequent path still diverges; further parent search tracing is required.
+- The standalone `test-java-search.sh` did not finish within the 300-second combined execution limit and is not reported as a fresh Stage 15 pass.
+- All 90 original Java production/test files, `pom.xml` and `LICENSE` remain byte-identical to Stage 14. No official NNUE, temporary test network or compiled binary is included. Android and device tests remain outstanding.
+
+Stage 15 is a targeted null-move parity correction, not full port completion. Calvin remains in progress; do not move to Booot yet.
+
+
+Stage 15 continuation — effective draw and residual node-count parity — 15 December 2026
+
+- Aligned native Board::drawn() with Java Score.isDoubleRepetition(): one prior same-side occurrence is an effective draw; native no longer requires two prior matches. The reversible half-move-window boundary is preserved.
+- Added native verifydraw and JavaRepetitionParityDriver.java. The fixture retains a rook, performs a reversible four-ply king cycle, verifies one prior occurrence is drawn, and verifies exact undo to a non-drawn initial position.
+- Added the repetition oracle to test-java-parallel.sh and verifydraw coverage to test-native.sh. Updated search diagnostics to compare final completed iteration records per depth and to report score and node-count mismatches independently of Java's additional aspiration retry info output.
+- Latest synthetic non-zero search: final reported scores match at every tested depth on all four diagnostic positions. Start and middlegame also match node counts; Kiwipete differs at depth 6 (Java 14,013 vs native 14,619) and en-passant differs at depth 6 (Java 3,322 vs native 3,550). These two node-count differences remain explicit known failures.
+- Java/native null-move and single-repetition tests, static/incremental synthetic NNUE checks, Lazy SMP reduction checks (Threads=2/4), forced-mate, stop/restart, six perft references, UCI/options, DataDebugger, accumulator, Chess960, MovePicker, magic tables, ordered movegen (978 positions / 54,405 moves), Zobrist keys (6 fixtures) and SEE (25,744 moves / 967 positions) passed. ASan/UBSan passed perft depth 3 plus null, draw, accumulator and Chess960 checks.
+- test-native.sh passed its native checks and Java movegen differential, then hit the 300-second execution limit in the final standalone test-java-search.sh subtest; that subtest is not claimed as freshly complete.
+- No original Java production/test source, pom.xml, LICENSE or official NNUE changed. No temporary network or compiled output is included. Android/AArch64/DroidFish/A16 and playing-strength validation remain outstanding.
+
+
+
+Stage 15 continuation — LMR-adjusted PVS depth and exact synthetic search differential — 15 December 2026
+
+- Traced the remaining Kiwipete one-ply discrepancy to the LMR-adjusted per-move depth lifetime. Java mutates `newDepth` after its deeper/shallower decision and reuses the adjusted value in the subsequent PV full-window call; native C++ had incorrectly reverted to the original `childDepth` for that final call.
+- Added mutable `adjustedChildDepth` and now use it for both the adjusted null-window re-search and the later PV full-window re-search, matching Java `Searcher.java`.
+- Aligned capture-history bookkeeping when Java's fixed 16-entry capture array is full: its `else if` falls through to the quiet-history array for overflow captures when space remains.
+- Added `test-java-nonzero-search.sh`, which builds a deterministic non-zero synthetic network only in a temporary directory and checks Java/C++ final completed per-depth scores/nodes, every root move's node count and best move on start, Kiwipete, en-passant endgame, middlegame, promotion/castling, in-check and open-rook-castling fixtures.
+- Fresh non-zero differential passed all seven fixtures at depths 1–6: start 20 root moves, Kiwipete 48, endgame 14, middlegame 46, promotion/castling 6, in-check 4 and open-rook-castling 26; all 164 root-move node counts, final per-depth scores/nodes and best moves matched. Java Kiwipete includes one failed aspiration retry at depth 6; the test compares the final completed depth record.
+- Fresh zero-network `test-java-search.sh` passed eight positions / 48 depth records; hash differential passed six fixtures / 24 keys; movegen passed 978 positions / 3,912 filters / 54,405 moves; SEE passed 25,744 moves / 967 positions.
+- `test-native.sh` with a temporary synthetic sidecar passed six perft references, UCI 6.1.1, 134 options, 129 tunables, DataDebugger, accumulator, null, repetition, Chess960, MovePicker, 107,648 magic-table subsets, Java movegen and zero-network search checks.
+- Fresh ASan/UBSan checks passed start-position perft depth 3, null-move, repetition, Chess960 and accumulator diagnostics with no sanitizer findings.
+- `test-java-parallel.sh` after the fix exceeded the 300-second execution limit; the full multithreaded/shared-TT suite is not claimed as freshly passed.
+- Official `calvin1024_8b.nnue` is absent. Synthetic network search parity does not establish official-network evaluation or playing strength. Android NDK/AArch64/DroidFish/A16 and remaining utilities/tunable differential remain open.
+
+
+Stage 16 — Lazy SMP lifecycle and shared transposition-table reset — 15 December 2026
+
+- Corrected native `ucinewgame` to clear the shared transposition table as well as per-worker search/evaluation histories, matching Java `Engine.newGame()` and `ParallelSearcher.clearHistory()`.
+- Added `clear_parallel_history()` and used it from the actual new-game reset path.
+- Corrected native Bench setup to clear shared TT and worker histories before every benchmark FEN, then advance TT age once after the search; this matches Java Bench plus `ParallelSearcher.search()` lifecycle.
+- Added `verify-newgame`, which checks a seeded TT entry is removed by the same reset helper used by `ucinewgame`, and verifies the board returns to standard start position.
+- Added the regression to `test-java-parallel.sh` and `test-native.sh`.
+- Re-ran full `test-java-parallel.sh` successfully: TT reset, Threads=2/4 result selection and node aggregation, forced mate, stop/restart and synthetic evaluation/search diagnostics passed.
+- Re-ran seven-position non-zero search differential, eight-position zero-network search, six-fixture hash, 978-position move generation and SEE differentials successfully.
+- Ran ASan/UBSan on new-game reset followed by a four-thread depth-6 search; no sanitizer findings.
+- No original Java source, pom.xml, LICENSE, engine identity or official NNUE was changed. No synthetic network or compiled binary is shipped.
+- Remaining: broader randomized/many-thread SMP scheduling and TT-interleaving parity, 129 tunable perturbations, residual utilities, official NNUE, Android NDK/AArch64 and DroidFish/device/strength validation.
+
+Stage 17 — Java-exposed tunable API parity — 16 December 2026
+
+- Compared the original `EngineConfig` field declarations with `getTunables()`: Java declares 129 tunable fields but exposes 128. `AspBetaWideningFactor` is an internal default-135 field omitted from `getTunables()`. Removed it from native editable UCI/SPSA options while retaining the internal default.
+- Corrected the native UCI surface to 133 options (five built-ins plus 128 Java-exposed tunables) and `params` output to 128 rows. This supersedes earlier 134/129 exposed-option counts.
+- Matched Java setter semantics: reject incomplete integer parses; `-1` is the missing-value sentinel and does not assign; out-of-range values warn but still assign.
+- Added `verify-tunables`, `JavaTunableParityDriver.java` and `test-java-tunables.sh` for Java/native metadata, SPSA formatting, derived SEE values, full LMR table and setter boundary comparisons.
+- `test-java-tunables.sh` passed 128 metadata/SPSA definitions, 256 min/max updates, six SEE values, all 126,990 valid LMR cells, out-of-range warning/assignment and the `-1` sentinel behavior.
+- Added the per-tunable Kiwipete search differential driver/harness (`JavaTunableSearchDriver.java`, `test-java-tunable-search.sh`); all 128 independent opposite-default perturbations matched Java at completed depth 6 for score, nodes and best move.
+- Original Java production/test sources, `pom.xml`, `LICENSE`, engine identity and official network assets were not changed. Temporary synthetic networks are created outside the source tree and removed by the test scripts.
+
+Stage 18 — SAN notation utility — 16 December 2026
+- Added native `move_to_san()` matching Java `SAN.fromMove()` for piece/pawn notation, captures, en-passant, castling, promotion, ambiguity, check and checkmate.
+- Added UCI `san <uci-move>` and bare `san` legal-move listing commands.
+- Added JavaSanParityDriver.java and test-java-san.sh. Exact Java/C++ SAN matched for 138 legal moves across seven fixtures.
+- Full native host regression passed with a temporary zero-weight startup fixture; fixture removed and not packaged.
+- Full tunable parity and parallel-search regression scripts passed again.
+- PGN export, complete Pretty rendering, scoredata timeout parity, official NNUE and Android/device validation remain open.
+
+
+Stage 19 — native PGN history export — 16 December 2026
+- Added board-level chronological move-history tracking. Real and temporary moves are pushed on `do_move()` and popped by `undo_move()`; null moves are not recorded. Search/perft/SAN make-unmake cycles therefore leave the committed game record unchanged.
+- Added native `board_to_pgn()` and the UCI `pgn` command. The exporter replays the recorded moves from the original start FEN, uses the Java-compatible SAN converter, emits the existing seven default tags and move-number formatting, and includes `SetUp`/`FEN` tags for non-standard initial positions.
+- Inspected the original Java `PGN.toPGN(Board)`: it reverses the full-capacity `Board.getMoves()` array rather than the played prefix, so its normal path encounters null entries and reverses chronological order. Native PGN implements the intended serializer rather than reproducing this defect.
+- Added `JavaPgnParityDriver.java` and `test-java-pgn.sh`; six fixtures (opening, castling, en passant, promotion, black-to-move FEN) matched the unchanged Java Board/SAN notation oracle byte-for-byte.
+- Updated native command and testing documentation; PGN parity remains a standalone suite to avoid making the general regression wrapper recompile the Java tree a third time.
+- Calvin remains incomplete: full Pretty rendering, scoredata timeout/error/progress parity, official NNUE validation, Android/DroidFish/Galaxy A16 runtime and comprehensive search/strength validation remain outstanding.
+
+
+Stage 20 — Java Pretty console output — 16 December 2026
+- Ported Java `Pretty.BANNER`, `printEngineInfo()` and `writeSearchInfo()` to native ANSI output, including depth/seldepth, signed centipawn/mate score, elapsed time, abbreviated nodes/NPS, hash percentage, italic PV, exact field padding and source ANSI colors.
+- Added terminal detection for startup Pretty mode; a received `uci` command resets Pretty to false, matching Java UCI behavior. `setoption name Pretty` and the `pretty` toggle update the shared search-output mode.
+- Aligned native UCI NPS division order with Java `SearchResult` integer calculation. `bestmove` and non-Pretty UCI search output remain standard protocol messages.
+- Added `JavaPrettyParityDriver.java`, `test-java-pretty.sh` and native `verify-pretty` diagnostics. Java/native startup banner and engine-info output matched exactly; five formatted search rows matched exactly across positive/negative/zero scores, positive/negative mate scores, empty/non-empty PVs, and field-width/hashfull cases. Live UCI depth search exercised Pretty mode and verified that `uci` resets it to standard protocol output.
+- Warning-clean C++17 build and Stage 20 `test-native.sh` passed: six perft references, UCI 6.1.1 identity, 133 options, 128 SPSA parameters, DataDebugger, accumulator, new-game TT reset, null/repetition, Chess960, MovePicker, 107,648 magic blocker subsets, 978-position/3,912-filter movegen differential and eight-position/48-depth zero-network search differential.
+- `test-java-pretty.sh`, `test-java-pgn.sh` (six fixtures) and `test-java-san.sh` (138 moves) passed on the final source. ASan/UBSan passed a combined SAN/PGN-history/perft/Pretty-diagnostic smoke run without diagnostics. An attempted parallel batch of additional reruns exceeded the execution limit; those interrupted scripts are not counted as Stage 20 passes.
+- Pretty-formatted `scoredata` start/progress messages, `scoredata` 15-second timeout/error propagation, official NNUE validation, broader search/tunable interaction coverage, Android NDK/AArch64, DroidFish/Galaxy A16 runtime and playing-strength comparison remain outstanding. Calvin is still in progress; Booot remains on hold.
+
+
+Stage 21 — TrainingDataScorer timeout, error and progress parity — 17 December 2026
+- Ported Java TrainingDataScorer standard and Pretty-mode startup summaries, including source ANSI colors, labels and values.
+- Ported progress counts, since-resume totals, scored/excluded counts, Java-style elapsed Duration, rounded positions/second, remaining positions and ETA. Preserved Java's progress emission point at the next input row after a completed batch.
+- Replaced worker joins with sequential 15-second future waits, matching Java's per-partition timeout. Added partition/batch exception propagation, shared cancellation, worker stop signaling and complete joins before abandoning a failed batch.
+- Matched Java's local search-exception behavior by reporting the FEN and excluding the row; output write/flush failures now propagate.
+- Added `test-scoredata.sh` for a full 10,000-row batch, Pretty output/progress, malformed-row failure, and deterministic test-only timeout cancellation. Production timeout remains 15 seconds.
+- Warning-clean host build, native regression, Pretty, PGN and SAN tests passed. The Java parallel test exceeded the 300-second limit and is not claimed as a fresh pass.
+- A true 15-second timeout event, multi-batch resume/ETA differential, official NNUE, Android/AArch64, DroidFish/device and playing-strength validation remain outstanding.
+
+Stage 22 — Java Bench timing and aggregate NPS parity — 17 December 2026
+- Corrected native Bench timing to accumulate only each completed search duration, excluding FEN parsing, history clearing, board setup and TT aging, matching Java Bench's per-search `Instant` measurements.
+- Corrected aggregate NPS integer operation order to `(nodes / totalSearchTimeMs) * 1000`, matching Java's integer division before multiplication.
+- Preserved the exact 50-position FEN corpus, depth 10, one-thread execution, per-position history reset and three-pass command-line warm-up/discard behavior.
+- Added `test-java-bench.sh` to compare all 50 Java/native FENs and assert the source-derived depth, thread, reset, warm-up, timing and NPS contracts.
+- Static/source differential and warning-clean C++17 build passed. A real 50-position depth-10 benchmark run was not performed because the official NNUE is absent; no performance or strength result is claimed.
+
+
+Stage 23 — DataDebugger Java compatibility — 17 December 2026
+
+- Aligned native DataDebugger split/trailing-empty behavior with Java String.split("\\|") and limited parsing to the first three fields.
+- Enforced full signed 32-bit integer parsing, matching Integer.parseInt.
+- Reproduced Java Math.abs(Integer.MIN_VALUE) behavior without C++ signed-overflow undefined behavior.
+- Preserved append mode, complete 10,000-row writes and Java's unflushed final partial batch.
+- Added test-java-data-debugger.sh covering parsing, filters, batching, append behavior and malformed input.
+- Original Java sources and project build files remain unchanged.
+
+
+Stage 24 — Java FEN parser acceptance parity — 17 December 2026
+- Ported Java FEN parser validation semantics into native `Board::set_fen()`: literal-space splitting, field counts, rank structure, king counts, turn/castling/en-passant syntax and strict non-negative 32-bit counters.
+- Matched Java's missing-counter defaults, empty castling-field acceptance, KQkq rook selection and Shredder-FEN rook-origin behavior.
+- Added `JavaFenParityDriver.java`, `java-fen-differential.cpp`, `fen-reference-corpus.txt` and `test-java-fen.sh`; integrated the differential into `test-native.sh`.
+- Java/C++ parser acceptance matched on 162 fixtures (135 accepted, 27 rejected), including all 126 bundled perft-suite FENs. Warning-clean build and ASan/UBSan parser smoke passed.
+- Movegen (978 positions/4 filters), six-position Zobrist, SAN (138 moves) and PGN (six fixtures) regressions passed after the parser change.
+- This is parser acceptance parity for the checked corpus, not exhaustive FEN serialization parity or full-port completion. Official NNUE, broader search parity, Android/AArch64 and device/strength tests remain open.
+
+
+Stage 25 — Java FEN.fromBoard() UCI output parity
+- Added Board::fen_for_uci() to reproduce Java's FEN.fromBoard() full-move calculation from moves played since Board construction.
+- Matched Java's side-to-move-derived en-passant target rank in UCI FEN output.
+- Kept internal Board::fen() unchanged to preserve the original root FEN used by PGN history.
+- Added a 9-fixture Java/native round-trip differential and integrated it into test-native.sh.
+
+Stage 26 — Perft compatibility
+- Matched Java's depth-one output (total only), sorted root divide output for deeper runs, and removed the silent depth-10 clamp.
+- Added a 15-case Java/native Perft differential across five standard/variant positions and depths 1–3.
+
+
+Stage 27 — UCI command parsing and option behavior — 17 December 2026
+
+- Audited the original `UCICommand`, `UCICommandType`, `UCI`, `Engine.setPosition()`, `EngineConfig.setTunable()` and `SearchLimits` behavior against the native command handler.
+- Made native command dispatch case-insensitive, matching `UCICommandType.parse()`, while keeping argument labels and option names case-sensitive like Java.
+- Replaced permissive `std::stoi` prefix parsing in go limits with strict signed 32-bit parsing. Invalid numeric suffixes no longer get accepted as a valid prefix; positive-only `perft`, `movetime`, `nodes` and `depth` behavior follows the Java sentinel/activation checks.
+- Corrected `position` parsing so `startpos` takes precedence if present, FEN tokens are collected through the first `moves` label, moves are applied from the first `moves` label, and a missing position specifier reports the Java-style error and resets to start position.
+- Corrected built-in option parsing: names are exact/case-sensitive, Boolean.parseBoolean semantics accept only case-insensitive `true` (not `1`), tunable integer parsing is strict, and numeric -1 remains the missing-value sentinel.
+- Added Java UCI parser oracle coverage and native command integration tests for case-insensitive dispatch, strict numeric values, positive perft, position precedence, built-in booleans, exact option names, unknown commands and the original ShredderChess barbeque easter egg.
+- Added `help` output corresponding to the original Java command reference.
+- No Java production source, Java tests, `pom.xml`, `LICENSE`, engine identity or official NNUE was modified. The temporary zero-weight NNUE in the regression test only enables process startup; no evaluation/search-strength claim is implied.
+- Remaining UCI caveats: the native tokenizer still follows conventional whitespace tokenization rather than reproducing Java `String.split(" ")` empty-token quirks, and native error stack traces are not byte-for-byte Java exception output. These are not claimed as exact parser parity.
+
+
+Stage 28 — Java UCI literal-space tokenization parity — 17 December 2026
+
+- Replaced native stream-based whitespace splitting with Java-compatible String.trim() plus split(" ") behavior.
+- Preserved interior empty tokens, discarded trailing empty tokens, and treated only literal ASCII space as an internal separator; embedded tabs remain inside tokens.
+- Matched Java trim's removal of leading/trailing characters at or below U+0020, including tabs and line controls.
+- Extended the Java parser oracle and native UCI regression for repeated spaces, empty values, embedded tabs and trimmed control characters.
+- `test-java-uci-command.sh` passed; warning-enabled C++17 compilation passed. This closes the previously documented tokenizer gap for the tested semantics, but does not reproduce Java exception stack traces.
+
+Stage 29 — UCI command-level exception isolation — 17 December 2026
+
+- Wrapped each native UCI command execution in a command-level exception boundary, matching Java UCICommandType.CommandConsumer's behavior of catching command exceptions, reporting an `info error`, and continuing to process subsequent input lines.
+- Standard exceptions report their native `what()` message; unknown native exceptions receive a stable fallback message. Java stack-trace formatting is not reproduced.
+- Added a `CALVIN_TESTING`-only `verify-command-exception` injection point and extended `test-java-uci-command.sh` to prove that a thrown command exception is reported and the following `isready` command still receives `readyok`. The test hook is absent from normal production builds.
+- `test-java-uci-command.sh` passed, including Java parser-oracle checks, native command/option/position regressions and command-exception recovery. C++ compilation used `-Wall -Wextra -Wpedantic` without warnings.
+- The temporary zero-weight NNUE is startup-only; no evaluation, search, official-network or playing-strength parity is claimed. Native messages still do not reproduce Java stack traces byte-for-byte.
+
+Stage 30 — UCI stop and shutdown lifecycle parity — 17 December 2026
+
+- Changed native `stop` from a blocking `finish_search()` join to Java-compatible non-blocking cancellation: clear pondering and signal the shared stop flag, then return to the UCI input loop.
+- Kept synchronous `finish_search()` joins for commands that replace board/searcher state (`position`, `setoption`, `ucinewgame`, display/analysis utilities) and for `quit`, preventing concurrent access to mutable engine state and ensuring worker cleanup before process exit.
+- Extended `test-java-uci-command.sh` with `go infinite` → `stop` → `isready` → `quit`; it verifies that input processing continues while the cancelled search completes and emits `bestmove` before shutdown.
+
+Stage 31 — UCI stop/ponder/restart lifecycle regression — 17 December 2026
+- Extended test-java-uci-command.sh with repeated stop, ponderhit followed by stop, and stop-then-restart search scenarios.
+- Verified `readyok` remains responsive during cancellation, active searches publish bestmove before quit, and a replacement depth-1 search starts after the cancelled worker is joined.
+- No production engine behavior changed in this stage; it strengthens regression coverage for the Stage 30 lifecycle implementation.
+
+
+Stage 32 — Java SCReLU arithmetic parity — 17 December 2026
+- Corrected the native NNUE output layer to reproduce Java ShortVector multiplication: clipped activation × output weight wraps to signed 16-bit before widening and multiplying by the activation.
+- Preserved Java 32-bit integer arithmetic at the SCReLU reduction/scaling stages, including wraparound, truncating division, and the absence of a final ±20,000 clamp.
+- Updated both scalar and ARM NEON paths to use the same signed-short intermediate semantics.
+- Added `test-java-screlu.sh` with adversarial synthetic networks covering signed-short overflow and a result above +20,000 cp. Java/native outputs matched exactly on start position and Kiwipete for both fixtures (-244 and +34,962 respectively).
+- `test-java-parallel.sh` passed on rerun: four-position synthetic full-refresh evaluation, 48 incremental child evaluations, accumulator checks, Threads=2/4 result reduction, forced mate, and all four non-zero synthetic evaluation-dependent search diagnostics.
+- These tests use synthetic networks, not the absent official `calvin1024_8b.nnue`; no official-network evaluation or playing-strength claim is made. The ARM NEON source path was updated but no Android NDK/AArch64 execution was performed in this stage.
+
+
+Stage 33 — NNUE accumulator multi-ply make/unmake verification — 17 December 2026
+- Added `verifyaccum-sequences`, a deterministic multi-ply diagnostic that carries the NNUE accumulator stack through legal move sequences, compares every incremental child accumulator against a full refresh, checks evaluation equality, then unwinds every move and verifies board and accumulator restoration.
+- Covered seven standard, tactical, en-passant, promotion/castling and Chess960 fixtures. The deterministic non-zero synthetic-network run checked 480 legal plies and 480 reverse-unmake steps.
+- Added `test-java-accum-sequences.sh`, which creates a temporary deterministic non-zero NNUE sidecar, builds the native engine with warning checks, runs the sequence diagnostic, and removes the fixture.
+- Re-ran the Stage 32 adversarial SCReLU differential: Java/native outputs matched at -244 cp and +34,962 cp.
+- The official `calvin1024_8b.nnue` remains absent. This stage validates native incremental-vs-refresh mechanics using synthetic weights; it is not official-network parity or strength validation. No Android/AArch64 execution was performed.
+
+
+Stage 34 — Java NNUE feature-index parity — 17 December 2026
+- Added a Java oracle that enumerates all NNUE feature-index combinations across six piece types, 64 squares, both piece colours, both king perspectives, and mirrored/unmirrored orientations.
+- Added the debug-only native `featuremap` diagnostic, using the production `feature_index()` function, and compared its complete output against Java.
+- `test-java-feature-index.sh` passed all 3,072 combinations exactly; native compilation passed `-Wall -Wextra -Wpedantic`.
+- This verifies feature-index mapping only. It does not validate official NNUE file loading, king-bucket transitions, mirror-triggered accumulator refresh, or real-network evaluation.
+
+
+Stage 35 — NNUE king-bucket and mirror transition parity — 17 December 2026
+- Added shared native helpers for perspective-oriented king bucket selection, horizontal mirror selection, and the full-refresh decision. Production accumulator rebuild/update paths now use these helpers rather than duplicating the mapping logic.
+- Added debug-only `kingstate` and `kingtransitions` diagnostics backed by those production helpers.
+- Added `JavaKingStateParityDriver.java` and `test-java-king-state.sh`; the Java oracle follows the original `NNUE.kingBucket()` and `NNUE.shouldMirror()` source rules and compares every square for both perspectives plus every old/new square pair.
+- Java/native output matched for 128 king states and all 8,192 perspective/from/to transition combinations. C++ compiled with `-Wall -Wextra -Wpedantic`; the focused script passed.
+- The transition matrix exhaustively validates bucket/mirror refresh decisions, but does not prove real-network Finny-cache parity or execute all legal king/castling transitions through the Java accumulator stack. The official NNUE remains absent; no official-network, Android/AArch64, DroidFish, device or strength claim is made.
+
+Stage 36 — NNUE input-bucket cache / Finny table — 17 December 2026
+- Implemented the Java InputBucketCache strategy in native NNUE refreshes: independent thread-local entries for both perspectives, both mirror orientations, and all eight king buckets.
+- Cached each entry's six piece-type bitboards, white/black occupancy bitboards, and hidden accumulator; full refresh now applies only the added/removed feature deltas from the last board cached for that bucket.
+- Kept an uncached full-rebuild oracle and added `verifybucketcache`, which exercises cold fills and mixed-order cache reuse across 24 comparisons.
+- Added `test-native-input-bucket-cache.sh` and integrated a cache-vs-full-refresh check into `test-native.sh`.
+- Warning-enabled C++17 build passed. With a deterministic non-zero synthetic network, 24 cache comparisons passed, as did 480-ply incremental accumulator parity and 480 reverse-unmake checks.
+- This is native cache-vs-uncached validation, not a direct Java/native accumulator-vector comparison. The official NNUE is absent; Android/AArch64 execution and performance validation remain outstanding.
+
+
+Stage 37 — fused NNUE accumulator update forms — 17 December 2026
+- Ported Java Accumulator.apply()'s four fused update shapes into the native production update path: ADD, ADD_SUB, ADD_SUB_SUB, and ADD_ADD_SUB_SUB.
+- The fused path computes feature indices once per perspective and applies ordered signed-16-bit vector additions/subtractions in one hidden-layer pass; the ARM NEON path uses vaddq_s16/vsubq_s16 and the scalar path uses explicit modulo-16-bit arithmetic.
+- Native move updates map to the Java shapes: quiet/promotion moves use ADD_SUB, captures/en-passant use ADD_SUB_SUB, and castling uses ADD_ADD_SUB_SUB.
+- Added `verifyfused` and `test-native-fused-accumulator.sh`; deterministic non-zero synthetic weights compared the production fused kernel with the sequential ShortVector-equivalent reference for 192 cases spanning all four forms, both perspectives and both mirror states.
+- `test-native-input-bucket-cache.sh`, `test-java-feature-index.sh`, `test-java-king-state.sh`, and `test-java-accum-sequences.sh` passed after the change. One combined invocation timed out during the king-state suite; the king-state and accumulator-sequence scripts were rerun separately and passed.
+- The fused arithmetic differential is a native fused-vs-sequential reference test, not yet a direct Java runtime comparison of every accumulator vector. The official NNUE remains absent; Android NDK/AArch64 compilation and performance are not validated.
+
+
+Stage 38 — direct Java/native fused-accumulator differential — 17 December 2026
+- Added `JavaFusedAccumulatorParityDriver.java`, which calls the original Java `Accumulator.apply()` implementation with deterministic synthetic feature weights and initial accumulator lanes.
+- Added `test-java-fused-accumulator.sh`; it compiles the unchanged Java production tree, runs the Java oracle, builds the native diagnostic with warning flags, and compares a digest covering every hidden-layer lane for 192 cases.
+- Extended native `verifyfused` to emit the matching digest and integrated the direct Java/native test into `test-native.sh`.
+- The direct differential passed for ADD, ADD_SUB, ADD_SUB_SUB and ADD_ADD_SUB_SUB, both perspectives, and both mirror states. The Java test's zero-valued network resource only satisfies `NNUE.NETWORK` static initialization; the tested update weights are independently generated, deterministic, non-zero synthetic arrays.
+- This supersedes Stage 37's limitation that its fused-update test was only native fused-vs-sequential. It does not establish official-network evaluation, full search parity, Android NDK/AArch64 behavior, device performance, or playing strength.
+
+
+Stage 39 — explicit move-generated NNUE update verification — 17 December 2026
+- Added `verifyaccum-moves` and `test-native-move-generated-accumulator.sh`.
+- Added seven explicit legal-move fixtures covering a quiet move, ordinary capture, en-passant capture, promotion, standard castling, Chess960 castling, and a Chess960 king/rook overlap case.
+- For every fixture, the production incremental updater is compared lane-for-lane with a full accumulator rebuild after the move; the resulting evaluation is compared and the parent accumulator is checked after undo.
+- Integrated the regression script into `test-native.sh`. The tests use deterministic non-zero synthetic network weights and do not validate official NNUE evaluation or Java Board/NNUE runtime move integration.
+
+Stage 40 — NNUE king bucket and mirror refresh on real king moves — 18 December 2026
+- Added `verifykingrefresh` and `test-native-king-refresh.sh`.
+- Added six legal king-move fixtures covering white and black king bucket transitions, horizontal mirror-axis crossings, and same-bucket/same-mirror moves that must not trigger a full refresh.
+- Each fixture checks the production bucket/mirror refresh predicate, incremental accumulator equality against a full rebuild, and exact parent restoration after undo.
+- Integrated the focused regression into `test-native.sh`. Tests use deterministic non-zero synthetic NNUE weights; official-network, Android/AArch64 and device validation remain outstanding.
+
+
+## Stage 41 — Java NNUE move-execution lifecycle regression
+
+- Added `JavaMoveExecutionParityDriver.java` and `test-java-move-execution-parity.sh`.
+- The driver invokes the original Java `NNUE.makeMove()` before `Board.makeMove()`, then compares both perspective accumulators against a newly constructed `NNUE(board)` full refresh. It repeats the comparison after `NNUE.unmakeMove()` and `Board.unmakeMove()`.
+- Eight fixtures cover quiet move, capture, en passant, quiet promotion, capture-promotion, standard castling, Chess960 castling, and a king transition crossing bucket/mirror state.
+- The test uses deterministic non-zero synthetic network weights. This validates Java incremental make/unmake lifecycle against Java full refresh; it is not a direct Java-vs-native accumulator-vector comparison and does not establish official-network parity.
+- Integrated the Java lifecycle test into `test-native.sh` when a JDK is available.
+
+
+Stage 42 — Board bitboards
+- Added incrementally maintained piece, colour and total occupancy bitboards alongside the mailbox.
+- Routed move, capture, en-passant, promotion, castling, undo and SEE temporary mutations through the synchronized board setter.
+- Switched king-square lookup, piece counts, non-pawn-material checks and move-generator state initialization to maintained bitboards.
+- Added `verifyboard` regression command and an Android CI check for bitboard consistency.
+
+
+Stage 43 — incremental Zobrist hashing
+- Replaced per-move full-board hash refreshes with incremental XOR updates for the main, pawn and colour-specific non-pawn keys.
+- Covered quiet moves, captures, en-passant, promotions, orthodox/Chess960 castling, side-to-move, castling rights and en-passant state.
+- Kept full `refresh_key()` as the initialization and verification oracle; undo still restores exact saved key snapshots.
+- Added `verifyhashincremental` and an Android CI check. Host verification passed, and the existing six-position Java/C++ hash parity test passed.
+
+
+Stage 44 — bitboard attack detection
+- Replaced Board::attacked() mailbox pawn/knight/king/ray scans with reverse pawn masks, symmetric knight/king attack masks, and the shared magic rook/bishop attack tables.
+- Slider attacks now use the maintained combined occupancy bitboard; piece attackers are selected from the maintained per-colour piece bitboards.
+- Kept the previous mailbox/ray implementation as an independent reference inside `verifyattacks`.
+- Added `verifyattacks` and an Android Actions verification step. The diagnostic compares both attacking colours against every target square across FEN fixtures, a deterministic legal playout and complete undo.
+- Host warning-enabled C++17 build passed. `verifyattacks` passed 66,176 comparisons; Stage 42 bitboard, Stage 43 hash, exhaustive magic-slider/move-generator and MovePicker checks passed; start-position perft depth 4 remained 197,281. ASAN/UBSAN regression run passed.
+- Tests used a temporary zero-filled network of the required byte length only to start the host binary for non-NNUE diagnostics. It is not the official network. No NNUE evaluation, Android NDK, physical-device or playing-strength claim is made.
+
+Stage 45 — reduce search move-list allocations
+- Replaced the five per-node SearchMovePicker scored-move vectors with one bounded scored-move array and compact category-index arrays. Selection order and lazy generation stages remain unchanged; an explicit capacity exception prevents silent move loss if the invariant is ever violated.
+- Replaced the two per-node quiet/capture tried-move vectors with fixed 16-entry arrays, preserving the Java-compatible 16-move history-update limits and the existing capture-overflow fall-through behavior.
+- Added an Android CI MovePicker verification step. Host warning-enabled build and the existing MovePicker, board, hash, attack, exhaustive move-generation and start-position perft regressions passed.
+- The legal-move generation helper still returns vectors; eliminating those remaining allocations is a separate follow-up because it needs a caller-owned output-buffer API and careful nested-search lifetime handling. No claim is made that all search allocations are eliminated.
+- Tests used a temporary zero-filled network of the expected byte length solely to start the host executable for non-NNUE diagnostics. No NNUE evaluation, Android NDK build, physical-device or playing-strength claim is made.
+
+
+Stage 46 — reusable fixed-buffer move generation
+- Added a bounded 256-move caller-owned output buffer and a `generate_legal_filtered_into()` path. The original vector-returning API remains available for non-hot callers and compatibility.
+- Routed SearchMovePicker's noisy, quiet and quiescence generation through one reusable buffer owned by each picker, eliminating the temporary legal-move vector allocation in those hot stages. Buffer reuse is sequential within a picker; recursive child pickers have independent storage.
+- Added `verify-movebuffer`, which compares exact move counts and order against the existing vector API for all four filters across FEN fixtures and a deterministic legal playout. Added the check to Android Actions.
+- Host warning-enabled build and fixed-buffer, MovePicker, board, hash, attack, exhaustive move-generation and start-position perft checks passed. ASAN/UBSAN validation passed. The vector API remains in other non-hot call sites, so this is not a claim that all engine move-generation allocations are eliminated.
+- Tests used a temporary zero-filled network of the required byte length only for non-NNUE host diagnostics. Android NDK/device testing remains outstanding.
+
+Stage 47 — allocation-reduced principal-variation extraction
+- Reworked PV reconstruction to reserve the returned PV once and reuse a single FixedMoveBuffer for legal-move validation at every ply.
+- Removed the per-PV-ply temporary vector previously created by `generate_legal()`. TT probe locking and age-refresh semantics are unchanged; this stage deliberately does not weaken TT synchronization.
+- Kept the same TT move legality check, PV truncation behavior and move application sequence. The public/result PV remains a vector because search reporting and result ownership require it.
+- Validation: host C++17 warning-enabled build and existing regression suite passed; Android NDK/device testing remains outstanding.
+
+Stage 48 — striped transposition-table synchronization
+- Replaced the single global TT access mutex with a shared lifecycle lock plus 256 bucket-lock stripes. Probes and stores in unrelated stripes can now proceed concurrently; same-stripe access remains serialized.
+- Kept probe age refresh, generation updates, mate-score conversion, replacement ordering, four-entry buckets and the 16-byte TTEntry layout unchanged.
+- Table resize and clear take the lifecycle lock exclusively, preventing storage replacement or clearing while any probe/store is active. Lock acquisition order is always lifecycle then bucket stripe.
+- Added `verify-tt-stripes`, which selects eight distinct stripes and runs 24,000 concurrent store/probe cycles. Added the diagnostic to Android Actions.
+- Host warning-enabled build and TT concurrency, fixed move-buffer, MovePicker, board, incremental hash, attack, exhaustive move-generation and start-position perft checks passed. Android NDK/device testing remains outstanding.
+
+Stage 49 — isolate per-worker search histories on cache-line boundaries
+- Confirmed Lazy-SMP Searcher instances already own private quiet, capture, continuation and correction-history state; these tables are not shared between search threads, so replacing them with locks or atomics would be both unnecessary and behavior-changing.
+- Declared Searcher with 64-byte alignment. C++17 over-aligned allocation keeps each independently allocated worker Searcher on a cache-line boundary, and the aligned object size prevents adjacent allocations from sharing its trailing cache line.
+- Added compile-time alignment/size assertions and `verify-history-isolation`, which checks two independent Searcher allocations at runtime. Added the check to Android Actions.
+- No history values, update formulas, indexing, clearing behavior, Lazy-SMP worker ownership or search ordering were changed. This is a conservative false-sharing mitigation, not a claim that all cache contention is eliminated or that a speedup has been measured.
+
+
+Stage 50 — bitboard-backed NNUE Finny-cache signatures
+- Replaced the 64-square mailbox scan in `nnue_board_bitboards()` with direct reads of the Board's incrementally maintained piece and colour bitboards. This removes a full board scan from each NNUE input-bucket cache refresh and reuses the same canonical derived occupancy already maintained by Board.
+- Kept the existing per-thread, per-perspective/mirror/king-bucket Finny cache, feature-delta application order, int16 modular arithmetic and NEON feature-update kernel unchanged. The mailbox implementation remains as an independent verification oracle.
+- Extended `verifybucketcache` to compare every bitboard-backed NNUE signature with the mailbox reference before checking cached accumulators against uncached rebuilds.
+- Validation: GCC C++17 `-O2 -Wall -Wextra -Wpedantic` host build passed using the included 12,589,058-byte network. `verifybucketcache` passed 24 cache/reference comparisons; `verifyaccum-sequences` passed 480 deterministic legal plies and 480 undos; `verifyaccum-moves` passed all 7 special-move fixtures; `verifyfused` passed 192 arithmetic comparisons; `verifykingrefresh` passed 6 king-bucket/mirror fixtures. Stage 42–49 board/hash/attack/move-buffer/MovePicker/TT/history checks also passed, as did start-position perft depth 4 (197,281 nodes). Workflow YAML parsed successfully. The ASAN/UBSAN run timed out before producing test output, so sanitizer validation is not claimed. Android NDK and physical-device testing remain outstanding. This optimization does not change NNUE weights, accumulator values, output evaluation or Java arithmetic semantics.
+
+Stage 51 — NNUE accumulator memory layout
+- Cache-line aligned both perspective vectors in each NNUE Accumulator.
+- Cache-line aligned Finny/input-bucket cached feature vectors.
+- Kept the two perspective vectors contiguous and retained all accumulator
+  arithmetic, feature indexing, update ordering, and NEON operations.
+- Added verifyaccum-layout and an Android CI check for runtime alignment.
+- This is a layout optimization; no NPS improvement is claimed without device
+  benchmarks. Android runtime validation remains necessary.
+
+
+Stage 52 — aligned NNUE parameter storage
+- Added a C++17 64-byte aligned allocator for the in-memory input-weight array.
+- Explicitly aligned input bias and output-weight arrays to 64 bytes. Every input-bucket start remains aligned because the serialized bucket stride is a multiple of 64 bytes.
+- Kept the serialized NNUE file format, parameter order, values, feature indexing, arithmetic, and NEON kernels unchanged.
+- Added verifyweight-layout and an Android GitHub Actions check for the loaded parameter addresses and every bucket start.
+- Host warning-enabled build and full available regression batch passed with the included network; start-position perft depth 4 remained 197,281. Android NDK/device testing and target-device performance measurements remain outstanding.
+
+
+Stage 53 — direct-to-final NNUE sidecar loading
+- Removed the temporary whole-network byte vector from the sidecar loader.
+- Sidecar parameters are now read directly into the final 64-byte-aligned input-weight, input-bias, and output-weight storage, avoiding an additional network-sized allocation and copy.
+- Preserved the serialized little-endian format and parameter order; big-endian hosts normalize values after reading. The embedded-network decoding path remains unchanged.
+- Retained short-file validation and added stream-size bounds checking.
+- Host warning-enabled compilation and the available NNUE/board/hash/attack/move-buffer/MovePicker regression commands passed using a zero-filled correctly sized sidecar for loader/layout and non-strength diagnostics. This is not official-network evaluation validation. Android NDK and physical-device tests remain outstanding.
+
+Stage 54 — NEON NNUE forward-kernel reduction
+- Reworked the ARM NEON SCReLU output layer to use `vmull_s16` plus `vpadalq_s32` pairwise widening accumulation after the required Java-compatible signed-16-bit wrapping multiply. This removes the previous explicit activation/product sign-extension and 32-bit multiply sequences while preserving exact modular arithmetic and final 32-bit reduction behavior.
+- Added `verify-nnue-forward`, which compares 256 deterministic accumulator fixtures for both sides to an independent scalar reference (512 comparisons). Android Actions runs this test on the ARM64 NEON binary, so the SIMD implementation is exercised there.
+- No NPS or strength gain is claimed until measured on the target phone with the official network.
+
+
+Stage 55: specialize the four legal fused NNUE feature-update shapes in the ARM NEON path. Shape selection now occurs once before the hidden-lane loop, removing per-vector pointer-condition checks. Each loop combines feature deltas first and applies one net delta to the accumulator, shortening the accumulator dependency chain while retaining exact modulo-2^16 arithmetic. The scalar path and feature ordering are unchanged. Android CI now runs the existing full-range fused-versus-sequential differential test.
+
+
+Stage 56 — batched NNUE Finny-cache refresh updates
+
+- Finny/input-bucket cache refresh now collects changed feature indices before touching the hidden accumulator.
+- Applies the complete add/remove delta list in one hidden-vector traversal instead of loading and storing the accumulator once per changed piece.
+- Preserves the bitboard difference calculation, feature-index mapping, deterministic add/remove ordering, and exact modulo-2^16 arithmetic.
+- Added `verify-feature-batch`, which compares batched and sequential updates over 192 deterministic full-range fixtures with 0–64 feature deltas. Android CI runs the differential check on the ARM64 executable.
+- No target-device NPS improvement is claimed without measurement.
+
+
+Stage 57 — parallel NEON Finny delta accumulation
+
+- The batched Finny-cache NEON kernel now accumulates added and removed feature vectors into separate vector sums, then combines the net delta with the cached accumulator once per eight hidden lanes.
+- Removes the serial accumulator dependency between consecutive feature deltas while preserving exact modulo-2^16 results.
+- Keeps the scalar reference path, delta ordering, feature indexing, and cache fallback behavior unchanged.
+- Reuses `verify-feature-batch` to compare batched and sequential updates across deterministic full-range fixtures.
+- No target-device performance claim is made without Android ARM64 benchmarking.
+
+Stage 58 — pre-resolved NNUE Finny feature rows
+- The ARM NEON Finny-cache batch kernel now resolves feature indices into compact positive/negative row-pointer lists once before the hidden-vector traversal.
+- Removed repeated feature-index address multiplication and per-delta sign branching from the inner vector loop; the hot loop now performs contiguous NEON loads and independent add/sub reductions.
+- Preserved the same feature rows, signed-16-bit modulo arithmetic, cache update order, scalar path, and fallback behavior.
+- Reuses the full-range batched-versus-sequential differential test. No performance gain is claimed without Android-device benchmarking.
+
+Stage 59 — two-vector NEON Finny delta tiles
+- Unrolled the ARM NEON batched Finny-cache feature reduction to process two adjacent eight-lane hidden vectors per iteration.
+- Maintains independent add/sub reduction chains for both halves, allowing instruction scheduling and memory loads to overlap instead of serializing every eight-lane block.
+- Preserves pre-resolved feature-row pointers, feature ordering, exact modulo-2^16 arithmetic, and the scalar fallback.
+- Added a compile-time hidden-width divisibility guard. Existing full-range batched-versus-sequential and fused accumulator checks remain the arithmetic regression tests.
+- This is a scheduling/unrolling optimization; no target-device speedup is claimed without benchmarking.
+
+
+Stage 60 — four-vector NEON Finny delta tiles
+- Unrolled the ARM NEON batched Finny-cache feature reduction from two to four adjacent eight-lane vectors per iteration (32 hidden values).
+- Maintains four independent positive and negative reduction chains, then applies each lane group's net delta to its cached accumulator values.
+- Preserves pre-resolved feature-row pointers, row selection, signed-16-bit modulo arithmetic, and the scalar fallback.
+- Added a compile-time hidden-width divisibility guard. Existing full-range feature-batch and fused-accumulator differential tests remain the correctness checks.
+- This increases the amount of independent work exposed per iteration; actual throughput impact must be measured on Android ARM64 hardware.
+
+
+Stage 61 — guarded feature-row software prefetch
+- Added low-locality read prefetch hints for the positive and negative NNUE feature rows, targeting the tile two 32-lane iterations ahead while the current 32-lane tile is accumulated.
+- Prefetches are guarded so the hinted address remains inside the feature row; the actual vector loads, row order, accumulator update, and modulo-2^16 arithmetic are unchanged.
+- The hints are confined to the ARM NEON path; the scalar fallback is unchanged. Prefetch is a hardware hint and may be ignored or may not help on a given core. Benchmark against Stage 60 on the target Android device before retaining it as a performance win.
+
+Stage 62 — benchmark-gated NNUE feature-row prefetch
+- Changed the Finny-cache feature-row prefetch from an unconditional two-tile lookahead to a compile-time experiment, disabled by default.
+- `CALVIN_NNUE_PREFETCH_DISTANCE=0` emits no software prefetch; `32` requests the next 32-hidden-value tile; `64` requests the tile after that.
+- Added a compile-time guard restricting the supported distances to 0, 32, or 64. Enabled hints remain bounds-checked within each feature row.
+- Kept the four-vector NEON loads, row pointers, feature ordering, and exact modulo-2^16 arithmetic unchanged. Scalar builds remain unaffected.
+- This deliberately makes the default conservative until real ARM64 measurements establish whether either lookahead distance helps. Compare identical builds with 0, 32, and 64 on the target phone before selecting a nonzero value.
+
+Stage 63 — NNUE feature-row alignment verification
+
+- Extended the NNUE weight-layout verifier to inspect every feature row in every input bucket, not only the top-level arrays and bucket starts.
+- Added compile-time checks that the 1024-element int16 hidden row stride (2 KiB) and complete bucket stride preserve 64-byte alignment.
+- Added the UCI diagnostic alias `verifyfeature-row-layout`; `verifyweight-layout` remains available and runs the same expanded checks.
+- This stage validates the existing aligned row-major layout; it does not change serialized network data, the NNUE arithmetic, or claim a measured speedup.
+
+
+Stage 64 — NNUE Finny feature-row locality
+- Sort the compact positive and negative feature-row pointer lists by address before the batched NEON hidden traversal.
+- This changes the access order from piece/colour/bit-square discovery order to monotonically increasing feature-row addresses, improving access regularity for the streaming row loads.
+- Accumulator arithmetic, feature indices, network serialization, cache signatures, and scalar fallback remain unchanged.
+- No performance claim is made without a benchmark on the target Android CPU.
+
+
+Stage 65 — thresholded NNUE feature-row sorting
+- Avoids sorting very short positive/negative Finny feature-row lists; each list is sorted only when its row count reaches `CALVIN_NNUE_ROW_SORT_THRESHOLD`.
+- Defaults the threshold to 4 and validates the compile-time setting is within 1–128. The threshold can be overridden at build time to compare alternatives on the target ARM64 CPU.
+- Keeps Stage 64 address ordering for larger lists while reducing setup work for small deltas. No measured speedup is claimed; benchmark thresholds on-device before changing the default.
+- NNUE feature indices, row contents, accumulator arithmetic, network format, and scalar fallback are unchanged.
+
+
+Stage 66 — hybrid NNUE feature-row sorting
+- Added a small-list insertion-sort path for the NEON Finny feature-row pointer lists (up to 16 entries). Larger lists continue to use `std::sort` (introsort).
+- The Stage 65 configurable threshold still determines whether a list is sorted at all; the new hybrid only selects the sorting algorithm after that threshold is met.
+- Sorting remains within each sign group, so the same feature rows and modulo-2^16 accumulator result are preserved. The scalar fallback and network format are unchanged.
+- This reduces general-purpose sorting overhead as a performance hypothesis; no speedup is claimed without ARM64 device benchmarks.
+
+
+Stage 67 — already-ordered NNUE feature-row fast path
+- Before sorting a threshold-qualified positive or negative Finny feature-row list, check whether its pointers are already in ascending address order.
+- Skip sorting entirely when the list is already ordered; otherwise retain Stage 66's insertion-sort path for up to 16 rows and std::sort for larger lists.
+- The check and sort operate only on row pointers into the same NNUE weight allocation. No feature rows are added, removed, or modified, and accumulator arithmetic, network layout, and scalar fallback are unchanged.
+- This is a setup-cost optimization hypothesis. Its benefit depends on how often Finny discovery order is already ordered and must be measured on the target ARM64 device.
+
+
+Stage 68 — whole-engine optimization and Android CPU-tuning audit
+- Reviewed the full native engine and retained the existing board/hash/attack,
+  search/TT/history, and NNUE/NEON optimization groups rather than stacking
+  another unbenchmarked algorithm change.
+- Removed the hard-coded Cortex-A76 scheduling assumption from the Android
+  build path. ARMv8-A + NEON remains the required instruction baseline;
+  generic scheduling is now the default.
+- Added optional CALVIN_CPU_TUNE (NDK script) and
+  CALVIN_ANDROID_CPU_TUNE (CMake) overrides for device-specific tuning after
+  target-phone benchmarking. No NPS or strength gain is claimed.
+
+
+Stage 70 — 16-bucket Hobbes-data NNUE port
+- Ported the updated Java 16-bucket king map into the native C++ NNUE path.
+- Updated the native weight loader and Android/CMake packaging to use `calvin1024_16b_hobbes_data.nnue`.
+- Updated SCReLU output scaling from 400 to 153, retaining QA=255 and QB=64 and Java integer-wrap semantics.
+- Updated synthetic Java/native test fixtures to use all 16 buckets.
+- The source archive omitted the 24 MB model; exact model SHA-256 and official-network evaluation parity remain pending.
+
+
+Stage 72 — live Java NNUE king-bucket parity oracle
+- Fixed the Java/native king-state differential test: its Java driver contained an obsolete 8-bucket map even though the production Java NNUE configuration and native C++ port both use 16 buckets. The stale oracle caused the parity test to fail across much of the board.
+- The Java driver now reads `NNUE.NETWORK.inputBuckets()` and `horizontalMirror()` directly, and asserts the expected 64-square / 16-bucket configuration. This prevents future drift between a copied test map and the production Java network settings.
+- Updated the test fixture setup to place its synthetic network resource on the Java classpath, because the oracle now initializes the actual configured `NNUE.NETWORK`.
+- No native engine, search, network weights, or Android build settings changed.
+
+Stage 73 — official-network Java/native evaluation parity gate
+- Added a batch Java NNUE evaluation oracle that reads FEN positions from stdin.
+- Added a real-network parity test that verifies the pinned Hobbes NNUE size and SHA-256, then compares Java and native evaluations across 128 king-square fixtures.
+- Added a CI gate after the network download and before the Android NDK build. It also checks the native forward kernel against its scalar reference using the official network parameters.
+- No production Java or C++ engine behavior, search parameters, or Android compiler flags changed.
+
+Stage 81 — UCI search-limit and root-move restriction regression
+- Added an end-to-end UCI test for fixed-depth and node-limited searches.
+- Added single- and multi-move `searchmoves` checks to ensure the returned best move is within the allowed root set.
+- Added the regression test to Android CI; no production search or evaluation code changed.
+- The test uses a zero-filled startup fixture and makes no NNUE-strength claim.
+
+Stage 84 — UCI clock parsing regression coverage
+- Added direct tests for valid, missing, malformed, overflowing, signed, zero, and negative UCI clock/increment fields.
+- Confirmed expired-clock fallback and negative-increment clamping remain unchanged.
+- No production clock-allocation or search behavior changed.
+
+
+Stage 85 — Live UCI clock-deadline verification
+- Added a native UCI runtime regression test for asymmetric white/black clocks,
+  side-to-move clock selection, and explicit movetime precedence.
+- The test measures end-to-end time until bestmove with conservative CI bounds.
+- Added the test to the Android workflow before the NDK build.
+- No production search, clock-allocation, or NNUE code changed.
+
+
+Stage 86 — UCI ponderhit clock handling
+- Fixed the search clock origin so time spent pondering is excluded from the
+  post-ponder clock budget. Each search worker detects the ponder-to-play
+  transition and restarts its elapsed-time origin; the main worker also
+  rebuilds its hard deadline from that transition.
+- Added an end-to-end UCI regression for delayed ponderhit with finite clocks
+  and for `go ponder infinite` remaining active after ponderhit until stop.
+- The change affects only clock accounting after ponderhit; it does not alter
+  move selection, NNUE evaluation, or the Android instruction baseline.
+
+Stage 87:
+- Enforce the advertised UCI Ponder option when interpreting `go ponder`.
+- With Ponder disabled, treat a stray `go ponder` as an ordinary clock-managed search.
+- Add runtime regression coverage for default-disabled, enabled/ponderhit, and re-disabled behavior.
+
+Stage 88 — UCI Threads worker lifecycle regression
+- Added a diagnostic runtime test that confirms actual worker counts for multiple configured thread values.
+- Verified changing Threads during an active search stops and joins the old search before rebuilding worker state.
+- Verified invalid values below 1 and above 512 are rejected without changing the active worker count.
+- No production C++/Java search behavior or Android build flags changed.
+
+
+Stage 89 — parallel worker failure cancellation
+- Ensure any parallel-search worker exception sets the shared stop flag immediately, so peer workers do not continue searching after a failed worker.
+- Preserve the existing legal fallback-move behavior and error reporting.
+- Added deterministic test-only fault injection to exercise both main-worker and helper-worker exception paths; it is compiled only in the regression test binary.
+- Added CI coverage for cancellation, fallback bestmove, reconfiguration, and clean shutdown after a worker failure.
+
+
+Stage 90 — parallel search result selection regression
+- Added direct tests for deepest-result priority and the Java-compatible later-worker tie-break.
+- Verified selected depth, score, move, seldepth, and PV are preserved while node counts are aggregated across all workers.
+- Added a runtime three-worker UCI check that compares the selected result with worker diagnostics and verifies `searchmoves` is respected by the final bestmove.
+- No production search selection behavior, NNUE evaluation, or Android compiler flags changed.
+
+
+Stage 91 — parallel transposition-table lifecycle regression
+- Added concurrent eight-worker store/probe stress while clear, resize, and generation-advance operations execute.
+- Verify observed entries retain matching score/depth/move fields, generation refresh updates age, and clear removes the marker entry.
+- Re-run the existing independent lock-stripe stress alongside the lifecycle test.
+- Added the regression to Android CI; no search scoring, NNUE math, or replacement policy changed.
+
+Stage 92 — parallel-search reproducibility and score stability
+- Added 18 fresh-process searches across two positions and Threads=1/2/4 using a deterministic non-zero synthetic NNUE fixture.
+- Verified worker count, deepest-result/later-tie selection, selected-result fields, aggregate node totals, and legal restricted-root bestmoves.
+- Required exact repeatability for single-thread searches; recorded rather than prohibited score/move variation between multi-thread Lazy-SMP schedules.
+- Observed deterministic single-thread results and scheduling-dependent multi-thread score ranges; these are diagnostics, not official-network strength claims.
+- Added the regression to Android CI. No production search, evaluation, or Android compiler flags changed.
+
+Stage 93:
+- Added UCI regression coverage for cold versus warm TT search stability, ucinewgame TT reset, and isolation after switching between positions.
+- Added 2- and 4-thread smoke coverage without imposing identical Lazy SMP scores.
+- Warm TT testing preserved completed depth/score but exposed legal bestmove variation from TT-driven move ordering; ucinewgame restored the exact cold result. No production search/TT algorithm changes.
+
+Stage 94 — parallel worker-failure recovery regression
+- Make test-only injected worker exceptions one-shot so the same UCI process can run a healthy search after the failure.
+- Extend exception injection to all three workers in the test's three-thread search.
+- Verify each failure returns a legal start-position bestmove, peers are cancelled, a subsequent single-thread search succeeds, and the engine exits cleanly.
+- Keep the fault-injection code behind CALVIN_TEST_WORKER_FAILURE; release/Android builds do not include it.
+- No production search or evaluation behavior changed. The isolated parallel reproducibility regression passed all 18 searches; a combined suite invocation had a transient timeout, documented in STAGE94-NOTES.md.

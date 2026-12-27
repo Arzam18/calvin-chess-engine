@@ -1,0 +1,41 @@
+engine,position,mode,target,depth,seldepth,nodes,nps,time_ms,score_type,score,bestmove,pv
+Java,startpos,depth,10,9,11,1486,45000,33,cp,0,a2a3,a2a3 a7a6 b2b3 a6a5 c2c3 a5a4 b3a4 b7b6 d2d3
+C++,startpos,depth,10,9,10,2711,301222,9,cp,0,b1c3,b1c3 a7a6 a1b1 a6a5 b1a1 a5a4 a1b1 b7b6 b1a1
+Java,startpos,movetime,500,17,18,9021,27000,329,cp,0,a2a3,a2a3 a7a6 b2b3 a6a5 c2c3 a5a4 b3a4 b7b6 d2d3 b6b5 a4b5 c7c6 b5c6 d7c6 e1d2 e8d7 e2e3
+C++,startpos,movetime,500,21,22,62442,165628,377,cp,0,b1c3,b1c3 a7a6 a1b1 a6a5 b1a1 a5a4 a1b1 a4a3 b2a3 b7b6 g1h3 b6b5 c3b5 c7c6 b1a1 c6b5 a1b1 b5b4 a3b4 a8a2
+Java,kiwipete,depth,10,9,14,4495,33000,134,cp,0,e2a6,e2a6 b4c3 b2c3 h3g2 d5e6 g2g1q h1g1 f7e6 e5g6 h8h2
+C++,kiwipete,depth,10,9,14,10580,95315,111,cp,0,e2a6,e2a6 b4c3 b2c3 h3g2 d5e6 d7e6 f3g2 b6c8 a6c8
+Java,kiwipete,movetime,500,14,19,12356,38000,317,cp,0,e2a6,e2a6 b4c3 b2c3 h3g2 d5e6 g2g1q h1g1 f7e6 e5g6 h8h2 g6e7 e8e7 g1g7 e7d6 f3f6 d6c6
+C++,kiwipete,movetime,500,14,26,40250,134166,300,cp,0,e2a6,e2a6 b4c3 g2h3 c3d2 e1d2 e6d5 e4d5 e7e5 a1b1 b6d5 b1c1 e5b2 c1b1 b2a2 b1c1
+Java,ep-endgame,depth,10,9,10,2022,35000,57,cp,0,d5e6,d5e6 h5g4 e3d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4
+C++,ep-endgame,depth,10,9,11,3240,231428,14,cp,0,d5e6,d5e6 h5g4 e3d2 g4g5 d2c1 g5g4 c1d2 g4g5 d2c1 g5g4 c1d2 g4g5 d2c1 g5g4 c1d2 g4g5 d2c1 g5g4 c1d2 g4g5
+Java,ep-endgame,movetime,500,17,20,24526,68000,360,cp,0,d5e6,d5e6 h5g4 e3d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4
+C++,ep-endgame,movetime,500,22,22,93533,281725,332,cp,0,d5e6,d5e6 h5g4 e3d2 g4f3 d2c1 f3e2 c1b1 e2e3 b1a1 e3e2 a1b1 e2e3 b1a1 e3e2 a1b1 e2e3 b1a1 e3e2 a1b1 e2e3
+Java,promotion-castling,depth,10,9,12,1404,63000,22,cp,0,a1a2,a1a2 h8h7 h1h2 h7h2 a2h2 a8a7 e1d1 e8d7 d1c1
+C++,promotion-castling,depth,10,9,11,3554,236933,15,cp,0,a1a2,a1a2 h8h7 h1h2 h7a7 a2a7 a8a7 e1e2 a7b7 e2d1
+Java,promotion-castling,movetime,500,25,20,61824,209000,295,cp,0,a1a2,a1a2 h8h7 h1h2 h7h2 a2h2 a8a7 e1d1 e8d7 d1c1 d7c6 c1d1 c6d7 d1c1 d7c6 c1d1 c6d7 d1c1 d7c6 c1d1 c6d7 d1c1 d7c6 c1d1 c6d7
+C++,promotion-castling,movetime,500,21,23,81108,183918,441,cp,0,a1a2,a1a2 h8h7 h1h2 h7h2 a2h2 a8a7 e1d1 a7b7 d1c1 b7d7 c1b1
+Java,rook-endgame,depth,10,9,11,3469,144000,24,cp,0,a1a8,a1a8 e8d7 h1h8 d7c6 e1d1 c6d7 d1c1 d7c6 c1b1 c6d7
+C++,rook-endgame,depth,10,9,12,7551,243580,31,cp,0,a1a8,a1a8 e8d7 h1h8 d7c6 e1d1 c6b5 d1c1 b5c6 c1d1 c6b5 d1c1 b5c6 c1d1 c6b5 d1c1 b5c6 c1d1 c6b5 d1c1 b5c6
+Java,rook-endgame,movetime,500,13,31,86016,168000,512,cp,24,a1a8,a1a8 e8d7 a8h8 d7c6 h1h5 c6d7 e1f2
+C++,rook-endgame,movetime,500,16,19,90489,297661,304,cp,0,a1a8,a1a8 e8d7 h1h8 d7c6 e1d1 c6b5 d1c1 b5b4 c1b1 b4b3 b1a1 b3c4 a1a2 c4b5 a2a1 b5b6 a1a2
+C++,startpos,depth,10,9,11,1132,377333,3,cp,0,b1c3,b1c3 a7a6 a1b1 a6a5 b1a1 a5a4 a1b1 a4a3 b2a3
+Java,startpos,depth,10,9,11,1486,74000,20,cp,0,a2a3,a2a3 a7a6 b2b3 a6a5 c2c3 a5a4 b3a4 b7b6 d2d3
+C++,startpos,movetime,500,23,27,78615,187625,419,cp,0,b1c3,b1c3 a7a6 a1b1 a6a5 b1a1 a5a4 a1b1 a4a3 b2a3 b7b6 g1h3 b6b5 c3b5 c7c6 b1a1 c6b5 a1b1 e7e5 b1b5 f8a3
+Java,startpos,movetime,500,23,26,43575,126000,344,cp,0,a2a3,a2a3 a7a6 b2b3 a6a5 c2c3 a5a4 b3a4 b7b6 d2d3 b6b5 a4b5 c7c6 b5c6 d7c6 e1d2 e8d7 e2e3 d7d6 d2e1 d6c5 e1d2 c5b6 d2c2
+C++,kiwipete,depth,10,9,16,3258,130320,25,cp,0,e2a6,e2a6 b4c3 g2h3 c3d2 e1d2 e6d5 e4d5 e7e5 a1b1 b6d5
+Java,kiwipete,depth,10,9,14,4495,80000,56,cp,0,e2a6,e2a6 b4c3 b2c3 h3g2 d5e6 g2g1q h1g1 f7e6 e5g6 h8h2
+C++,kiwipete,movetime,500,17,24,40692,129180,315,cp,0,e2a6,e2a6 b4c3 b2c3 e6d5 g2h3 e7e5 a1c1 d5e4 c1d1 e4f3 e1f1 h8h3 d1c1 h3h2
+Java,kiwipete,movetime,500,20,27,66842,122000,544,cp,0,e2a6,e2a6 b4c3 b2c3 h3g2 d5e6 g2g1q h1g1 f7e6 e5g6 h8h2 g6e7 d7d6 g1g7 b6d7 e7d5 e8f8 d5f6 f8g7 f6d7 d6d5
+C++,ep-endgame,depth,10,9,11,588,294000,2,cp,0,d5e6,d5e6 h5g4 e3d2 g4f3 d2c1 f3g4 c1b1 g4f4 b1c1
+Java,ep-endgame,depth,10,9,10,2022,42000,48,cp,0,d5e6,d5e6 h5g4 e3d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4 d2c1 h4g4 c1d2 g4h4
+C++,ep-endgame,movetime,500,23,40,120608,274733,439,cp,0,d5e6,d5e6 h5g4 e3d2 g4f3 d2c1 f3e2 c1b1 e2d1 b1a1
+Java,ep-endgame,movetime,500,20,36,131072,285000,459,cp,0,d5e6,d5e6 h5g4 e6e7 d6d5 e7e8q d5d4 e3d4 g4f4 e8f7 f4g4 d4e5
+C++,promotion-castling,depth,10,9,10,1023,1023000,1,cp,0,a1a2,a1a2 h8h7 h1h2 h7h2 a2h2 a8a7 e1d1 a7b7 d1c1
+Java,promotion-castling,depth,10,9,12,1404,156000,9,cp,0,a1a2,a1a2 h8h7 h1h2 h7h2 a2h2 a8a7 e1d1 e8d7 d1c1
+C++,promotion-castling,movetime,500,23,32,74964,202059,371,cp,0,a1a2,a1a2 h8h7 h1h2
+Java,promotion-castling,movetime,500,27,50,139264,302000,460,cp,0,a1a2,a1a2 h8h7 h1h2 h7h2 a2h2 a8a7 e1d1 e8d7 d1c1 d7c6 c1d1 c6d7 d1c1 d7c6 c1d1 c6d7 d1c1 d7c6 c1d1 c6d7 d1c1 d7c6 c1d1 c6d7
+C++,rook-endgame,depth,10,9,11,1858,371600,5,cp,0,a1a8,a1a8 e8d7 h1h8 d7c6 e1d1 c6b5 d1c1 b5b4 c1d1 b4b5 d1c1 b5b4 c1d1 b4b5 d1c1 b5b4 c1d1 b4b5 d1c1 b5b4
+Java,rook-endgame,depth,10,9,11,3469,182000,19,cp,0,a1a8,a1a8 e8d7 h1h8 d7c6 e1d1 c6d7 d1c1 d7c6 c1b1 c6d7
+C++,rook-endgame,movetime,500,17,23,88555,271641,326,cp,0,a1a8,a1a8 e8d7 h1h8 d7c6 e1d1 c6b5 d1c1 b5b4 c1b1 b4b5 b1a1 b5b6 a1a2 b6c7 h8h4 c7b6 a2b1 b6c7
+Java,rook-endgame,movetime,500,13,31,100978,223000,451,cp,89,a1a8,a1a8 e8d7 a8h8 d7c6 h1h5 c6d7 e1f2
